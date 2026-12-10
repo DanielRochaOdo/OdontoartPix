@@ -1,5 +1,6 @@
 import * as XLSX from "xlsx";
 import { toCents } from "@/lib/money";
+import type { UploadSourceRow } from "@/lib/campaign-upload-history-types";
 
 export type InstallmentType = "clinico" | "orto";
 
@@ -170,10 +171,21 @@ export async function parseMemberFile(file: File) {
   const imports: ImportRow[] = [];
   const issues: ImportIssue[] = [];
   const inspectedRows: ImportInspectionRow[] = [];
+  const sourceRows: UploadSourceRow[] = [];
   const seen = new Set<string>();
 
   for (const [index, row] of rows.entries()) {
     const line = Number(row.__line ?? index + 2);
+    const fields = {
+      associatedCode: String(readColumn(row, ["codigo_associado_empresa","CodigoAssociadoEmpresa","codigo_associado","codigo_usuario","codigo","external_user_code"]) ?? ""),
+      installmentCode: String(readColumn(row, ["parcela","id","installment_id","target_installment_id"]) ?? ""),
+      amount: String(readColumn(row, ["valor da parcela","valor_parcela","valorparcela","valor","amount"]) ?? ""),
+      type: String(readColumn(row, ["tipo parcela","tipo da parcela","tipo_parcela","tipoparcela","clinico_orto","classificacao"]) ?? ""),
+      cpf: String(readColumn(row, ["cpf","cpf_usuario","CpfUsuario","cpf/cnpj"]) ?? ""),
+      name: String(readColumn(row, ["nome","nome completo","name","associado"]) ?? ""),
+      dueDate: String(readColumn(row, ["data de vencimento","data_vencimento","vencimento","due_date","dueDate"]) ?? "")
+    };
+    sourceRows.push({ line, fields });
     const associatedCode = normalizeAssociatedCode(
       readColumn(row, [
         "codigo_associado_empresa",
@@ -311,7 +323,7 @@ export async function parseMemberFile(file: File) {
     });
   }
 
-  return { imports, issues, inspectedRows };
+  return { imports, issues, inspectedRows, sourceRows };
 }
 
 export async function parseMemberUpdateFile(file: File) {

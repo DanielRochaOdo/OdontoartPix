@@ -1,6 +1,7 @@
 import { recalculateBatch } from "@/lib/batch-totals";
 import { z } from "zod";
 import { parseMemberFile } from "@/lib/imports";
+import { recordCampaignUpload } from "@/lib/campaign-upload-history-write";
 import { hashAssociatedCode } from "@/lib/hash";
 import { requireApiUser } from "@/lib/auth/require-api-user";
 import { fail, ok } from "@/lib/http/api-response";
@@ -92,7 +93,7 @@ export async function POST(request: Request) {
     return fail("VALIDATION_ERROR", "Lote invalido.", 400);
   }
 
-  const { imports, issues, inspectedRows } = await parseMemberFile(file);
+  const { imports, issues, inspectedRows, sourceRows } = await parseMemberFile(file);
   if (imports.length === 0) {
     return fail(
       "VALIDATION_ERROR",
@@ -334,6 +335,7 @@ export async function POST(request: Request) {
         (item) => !classificationConflictKeys.has(installmentKey(item.memberId, item.targetInstallmentId))
       );
       let importedRecords = 0;
+      const importedSourceLines = new Set<number>();
       const duplicateInBatchKeys = new Set<string>();
 
       for (const linkChunk of chunks(insertableLinks, 500)) {
@@ -371,6 +373,7 @@ export async function POST(request: Request) {
         for (const item of linkChunk) {
           const key = installmentKey(item.memberId, item.targetInstallmentId);
           if (!insertedKeys.has(key)) duplicateInBatchKeys.add(key);
+          else importedSourceLines.add(item.sourceLine);
         }
       }
 
@@ -434,6 +437,15 @@ export async function POST(request: Request) {
           name: issue.name ?? inspected?.name,
           reason: issue.reason
         };
+      });
+
+      // The receipt is committed with the import; a failed archive write rolls
+      // back the import instead of leaving a misleading partial history.
+      await recordCampaignUpload(client, {
+        campaign, batch, uploadedBy: auth.profile.id,
+        uploadedByName: auth.profile.nome,
+        sourceRows, inspectedRows, issues: eventIssues,
+        importedSourceLines, memberIdByCode
       });
 
       return {

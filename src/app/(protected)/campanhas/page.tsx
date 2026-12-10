@@ -1,4 +1,5 @@
 import { CampaignImportForm } from "@/components/campaign-import-form";
+import { CampaignUploadHistory } from "@/components/campaign-upload-history";
 import { CampaignSearchTable } from "@/components/campaign-search-table";
 import { CampaignControlIcon } from "@/components/campaign-control-icon";
 import { PageHeader } from "@/components/page-header";
@@ -35,6 +36,7 @@ export default async function CampaignsPage() {
         title="Gestao de campanhas"
         description="Importacao separada do processamento, com totais calculados diretamente no banco."
         actions={
+          <>
           <a
             href="/api/campanhas/modelo"
             download="modelo-importacao-campanha.xlsx"
@@ -43,6 +45,8 @@ export default async function CampaignsPage() {
             <CampaignControlIcon name="download" className="h-5 w-5" />
             Baixar modelo XLSX
           </a>
+          <CampaignUploadHistory />
+          </>
         }
       />
 
