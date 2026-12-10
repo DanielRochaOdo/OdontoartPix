@@ -6,7 +6,7 @@ export const WORKER_LOCK_NAMESPACE = 17483621;
 export const WORKER_LOCK_ID = 20260821;
 
 export const DELETION_BUSY_MESSAGE =
-  "O processamento local está ativo. Aguarde a conclusão ou interrompa o processamento antes de tentar excluir novamente.";
+  "Outra exclusão ou o processamento local está em andamento. Aguarde a conclusão antes de tentar excluir novamente.";
 
 type DeletionResult<T> =
   | { status: "busy" }
@@ -20,7 +20,10 @@ async function deleteWithWorkerExclusion<T extends { id: string }>(
   statement: string,
   id: string
 ): Promise<DeletionResult<T>> {
-  return withTransaction(async (client) => {
+  const startedAt = Date.now();
+  let outcome: string = "failed";
+  try {
+    const result = await withTransaction<DeletionResult<T>>(async (client) => {
     // Acquire BEFORE touching any campaign, batch, job or link row.
     // Never wait for a potentially long drain; never interrupt the worker.
     // The lock is held through COMMIT, including all cascades/deferred triggers.
@@ -33,7 +36,16 @@ async function deleteWithWorkerExclusion<T extends { id: string }>(
     const result = await clientQuery<T>(client, statement, [id]);
     const row = result.rows[0];
     return row ? { status: "deleted", row } : { status: "not_found" };
-  });
+    });
+    outcome = result.status;
+    return result;
+  } finally {
+    console.info("[SAFE_DELETION_TIMING]", {
+      scope: statement.includes("campaign_batches") ? "batch" : "campaign",
+      outcome,
+      durationMs: Date.now() - startedAt
+    });
+  }
 }
 
 export function deleteBatchSafely(id: string) {
