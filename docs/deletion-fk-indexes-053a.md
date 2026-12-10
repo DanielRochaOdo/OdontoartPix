@@ -6,3 +6,6 @@ Migration 050 registra os mesmos nomes/definições, sem alterar dados, triggers
 Antes de deploy: confirmar índices existentes válidos e prontos, backup, sincronização drenada, preflight da nova imagem. Schema 50 exige imagem compatível; preflight antigo rejeita versão desconhecida. Não remover registro de migration, restaurar dump ou apagar índices automaticamente. Se regressão comprovada, planejar migration corretiva e rollback compatível. Não executar SQL de remoção sem autorização.
 
 Não implementar exclusão assíncrona enquanto a latência observada atender à necessidade. Monitorar duração SAFE_DELETION_TIMING e métricas do worker.
+
+## Correção de permissão
+Deploy de 10/12 falhou com must be owner of table processing_jobs antes do corte. A migration 050 ainda não aplicada em produção passa a consultar o catálogo antes de emitir DDL; índices existentes são apenas validados, inclusive sob role não proprietária. Índice ausente exige criação por proprietário; divergência falha sem remoção. Não conceder ownership ao runtime. Se 050 já foi aplicada em outro ambiente, não reexecutar nem alterar registro; a definição final permanece a mesma.
