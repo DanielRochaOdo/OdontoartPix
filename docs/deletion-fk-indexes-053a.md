@@ -1,0 +1,8 @@
+# 053-A — Índices de exclusão
+Base PR #184, schema 49. Em 10/12/2026 o operador criou sete índices B-tree concorrentes em produção; todos indisvalid/indisready true. Tamanhos em kB: batch 2280, campaign 2272, processing_job 9712, waiting_job 2240, current_batch 144, jobs campaign 2168, target_member_link 2128 (total 20944 KiB). Exclusão de lote de 10.640 parcelas relatada em até 5s; tentativa anterior interrompida após mais de 336s. Tempo aproximado, não benchmark pareado. Impacto no worker e paridade financeira não medidos.
+
+Migration 050 registra os mesmos nomes/definições, sem alterar dados, triggers, scheduler ou perfil. Não confundir com experimento 050-A. O migrador transacional não suporta CREATE INDEX CONCURRENTLY. Em produção com os sete índices existentes, a migration reutiliza e valida; em ambiente sem índices, cria índices normais em transação, com lock_timeout de 5s. Em banco ocupado sem os índices, pré-criar concorrentemente em janela autorizada, fora de transação, e verificar definições antes da migration. Não remover índices inválidos automaticamente. CI deve aplicar migration em banco limpo e verificar preflight.
+
+Antes de deploy: confirmar índices existentes válidos e prontos, backup, sincronização drenada, preflight da nova imagem. Schema 50 exige imagem compatível; preflight antigo rejeita versão desconhecida. Não remover registro de migration, restaurar dump ou apagar índices automaticamente. Se regressão comprovada, planejar migration corretiva e rollback compatível. Não executar SQL de remoção sem autorização.
+
+Não implementar exclusão assíncrona enquanto a latência observada atender à necessidade. Monitorar duração SAFE_DELETION_TIMING e métricas do worker.
