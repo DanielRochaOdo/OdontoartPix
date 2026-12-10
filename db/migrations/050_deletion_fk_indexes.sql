@@ -2,13 +2,6 @@
 -- The migration runner wraps SQL in a transaction; CONCURRENTLY is not legal here.
 -- Existing production indexes are reused only if their catalog definitions match.
 SET LOCAL lock_timeout = '5s';
-CREATE INDEX IF NOT EXISTS idx_processing_jobs_target_member_link_id ON public.processing_jobs USING btree (target_member_link_id);
-CREATE INDEX IF NOT EXISTS idx_processing_jobs_campaign_id ON public.processing_jobs USING btree (campaign_id);
-CREATE INDEX IF NOT EXISTS idx_general_sync_run_batches_batch_id ON public.general_sync_run_batches USING btree (batch_id);
-CREATE INDEX IF NOT EXISTS idx_general_sync_run_batches_campaign_id ON public.general_sync_run_batches USING btree (campaign_id);
-CREATE INDEX IF NOT EXISTS idx_general_sync_run_batches_waiting_job_id ON public.general_sync_run_batches USING btree (waiting_job_id);
-CREATE INDEX IF NOT EXISTS idx_general_sync_run_batches_processing_job_id ON public.general_sync_run_batches USING btree (processing_job_id);
-CREATE INDEX IF NOT EXISTS idx_general_sync_runs_current_batch_id ON public.general_sync_runs USING btree (current_batch_id);
 
 DO $$
 DECLARE
@@ -24,6 +17,11 @@ BEGIN
     ('idx_general_sync_runs_current_batch_id', 'general_sync_runs', 'current_batch_id')
   ) AS v(index_name, table_name, column_name)
   LOOP
+    -- Avoid issuing any DDL for existing indexes: runtime role may not own tables.
+    IF to_regclass(format('public.%I', expected.index_name)) IS NULL THEN
+      EXECUTE format('CREATE INDEX %I ON public.%I USING btree (%I)',
+        expected.index_name, expected.table_name, expected.column_name);
+    END IF;
     IF NOT EXISTS (
       SELECT 1
       FROM pg_index i
