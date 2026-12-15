@@ -1,3 +1,4 @@
+import { RecurrencePanel } from "@/components/financial-report-panels";
 import Link from "next/link";
 import { PageHeader } from "@/components/page-header";
 import { PageSurface } from "@/components/page-surface";
@@ -150,6 +151,17 @@ export default async function PunctualityPage({
   searchParams
 }: { searchParams?: Promise<Record<string, string | string[] | undefined>> }) {
   const params = (await searchParams) ?? {};
+  if (params.tab === "reincidencia") {
+    const values = (value: string | string[] | undefined) => value ? (Array.isArray(value) ? value : [value]) : [];
+    return <PageSurface>
+      <PageHeader title="Pontualidade de Pagamentos" description="Análise das parcelas por plano, vencimento e comportamento de pagamento." />
+      <nav aria-label="Relatórios de pontualidade" className="mt-6 flex gap-1 overflow-x-auto border-b border-subtle">
+        {TABS.map(tab => <Link key={tab.key} href={"/pontualidade?tab=" + tab.key} className="shrink-0 border-b-[3px] border-transparent px-4 py-3 text-[13px] font-bold text-secondary hover:text-primary">{tab.label}</Link>)}
+        <Link href="/pontualidade?tab=reincidencia" aria-current="page" className="shrink-0 border-b-[3px] border-brand px-4 py-3 text-[13px] font-bold text-brand">Reincidência</Link>
+      </nav>
+      <RecurrencePanel scope={{ campaigns: values(params.campaignId ?? params.campaign), batches: values(params.batchId ?? params.batch), plan: "all" }} />
+    </PageSurface>;
+  }
   let filters: PaymentFilters;
   try {
     filters = readPaymentFilters(params);
@@ -256,6 +268,7 @@ export default async function PunctualityPage({
             {tab.label}
           </Link>
         ))}
+        <Link href={"/pontualidade?tab=reincidencia" + filters.associated.campaign.map(id => "&campaign=" + encodeURIComponent(id)).join("") + filters.associated.batch.map(id => "&batch=" + encodeURIComponent(id)).join("")} className="shrink-0 border-b-[3px] border-transparent px-4 py-3 text-[13px] font-bold text-secondary hover:text-primary">Reincidência</Link>
       </nav>
 
       <section className="mt-6" aria-label={current.label}>

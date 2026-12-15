@@ -1,3 +1,4 @@
+import { PortfolioEvolutionPanel } from "@/components/financial-report-panels";
 import Link from "next/link";
 import { DashboardAgreedMetricCard } from "@/components/dashboard-agreed-metric-card";
 import { DashboardDonutCharts } from "@/components/dashboard-donut-charts";
@@ -311,6 +312,7 @@ export default async function DashboardPage({
           ) : null}
         </section>
       )}
+      <PortfolioEvolutionPanel compact scope={{ campaigns: selectedCampaignIds, batches: selectedBatchIds, plan: "all" }} days={30} />
     </PageSurface>
   );
 }
