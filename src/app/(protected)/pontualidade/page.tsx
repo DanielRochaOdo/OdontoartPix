@@ -1,10 +1,9 @@
-import { RecurrencePanel } from "@/components/financial-report-panels";
+import { RecurrencePanel } from "@/components/recurrence-panel";
 import Link from "next/link";
 import { PageHeader } from "@/components/page-header";
 import { PageSurface } from "@/components/page-surface";
 import { PunctualityFilters } from "@/components/punctuality-filters";
 import { PunctualityListModal } from "@/components/punctuality-list-modal";
-import { getAssociadosCardFilterOptions } from "@/lib/associados-paginated";
 import {
   getPaymentDateReconciliation, getPaymentDetails, getPaymentMethods, getPaymentReport,
   getPaymentMethodChanges, getPaymentMethodChangeDetails,
@@ -178,15 +177,15 @@ export default async function PunctualityPage({
 
   let report: Awaited<ReturnType<typeof getPaymentReport>>;
   let methods: string[];
-  let associatedOptions: Awaited<ReturnType<typeof getAssociadosCardFilterOptions>>;
+  let changeReport: Awaited<ReturnType<typeof getPaymentMethodChanges>> | null;
   let reconciliation: Awaited<ReturnType<typeof getPaymentDateReconciliation>>;
   try {
-    [report, methods, reconciliation, associatedOptions] = await Promise.all([
+    [report, methods, reconciliation, changeReport] = await Promise.all([
       getPaymentReport(filters), getPaymentMethods(), getPaymentDateReconciliation(filters),
-      getAssociadosCardFilterOptions()
+      filters.tab === "trocas" ? getPaymentMethodChanges(filters) : null
     ]);
   } catch (error) {
-    console.error("[PUNCTUALITY_REPORT_FAILED]", { message: error instanceof Error ? error.message : "Erro desconhecido" });
+    console.error("[PUNCTUALITY_REPORT_FAILED]", { tab: filters.tab, period: filters.period, error });
     return (
       <PageSurface>
         <PageHeader eyebrow="Relatórios financeiros" title="Pontualidade de Pagamentos" />
@@ -203,7 +202,6 @@ export default async function PunctualityPage({
   const paymentMethods = sortPaymentGroups(all.filter((item) => item.kind === "method"), filters);
   const current = TABS.find((item) => item.key === filters.tab)!;
   const showAllChanges = params.show === "all";
-  const changeReport = filters.tab === "trocas" ? await getPaymentMethodChanges(filters) : null;
   const sortedChangeRows = changeReport ? [...changeReport.rows].filter((row) => showAllChanges || row.changed).sort((left, right) => {
     const value = (row: typeof left) => filters.metric === "count" ? row.count
       : filters.metric === "amount" ? row.amountCents
@@ -214,19 +212,26 @@ export default async function PunctualityPage({
   const changeFrom = typeof params.changeFrom === "string" ? params.changeFrom : "";
   const changeTo = typeof params.changeTo === "string" ? params.changeTo : "";
   const selectedChange = changeReport?.rows.find((row) => row.configured === changeFrom && row.received === changeTo);
-  const changeDetails = selectedChange ? await getPaymentMethodChangeDetails(filters, changeFrom, changeTo) : [];
   const detailKindParam = typeof params.detailKind === "string" ? params.detailKind : "";
   const detailKey = typeof params.detailKey === "string" ? params.detailKey : "";
   const detailKind = ["plan", "due", "method", "total"].includes(detailKindParam) && detailKey
     ? detailKindParam as GroupKind : null;
   const selectedGroup = detailKind ? all.find((g) => g.kind === detailKind && g.key === detailKey) : null;
-  let details: Awaited<ReturnType<typeof getPaymentDetails>> = [];
-  if (selectedGroup) {
-    try {
-      details = await getPaymentDetails(filters, selectedGroup.kind, selectedGroup.key);
-    } catch (error) {
-      console.error("[PUNCTUALITY_DETAILS_FAILED]", { message: error instanceof Error ? error.message : "Erro desconhecido" });
-    }
+  let details: Awaited<ReturnType<typeof getPaymentDetails>>;
+  let changeDetails: Awaited<ReturnType<typeof getPaymentMethodChangeDetails>>;
+  try {
+    [details, changeDetails] = await Promise.all([
+      selectedGroup ? getPaymentDetails(filters, selectedGroup.kind, selectedGroup.key) : [],
+      selectedChange ? getPaymentMethodChangeDetails(filters, changeFrom, changeTo) : []
+    ]);
+  } catch (error) {
+    console.error("[PUNCTUALITY_DETAILS_FAILED]", { tab: filters.tab, detailKind, methodChange: Boolean(selectedChange), error });
+    return <PageSurface>
+      <PageHeader eyebrow="Relatórios financeiros" title="Pontualidade de Pagamentos" />
+      <div role="alert" className="odonto-card mt-6 border-danger bg-danger-soft p-5 text-sm text-danger">
+        Não foi possível carregar as parcelas. <Link className="font-bold underline" href={paymentFilterSearch(filters)}>Voltar ao relatório</Link>
+      </div>
+    </PageSurface>;
   }
 
   const openOnly = filters.scopes.length === 1 && filters.scopes[0] === "open";
@@ -256,8 +261,7 @@ export default async function PunctualityPage({
         </span>
         <span className="rounded-full border border-subtle bg-surface-primary px-3 py-1.5">Dados reais · atualizados ao abrir</span>
       </div>
-      <PunctualityFilters key={paymentFilterSearch(filters)} filters={filters} methods={methods}
-        associatedOptions={associatedOptions} />
+      <PunctualityFilters key={paymentFilterSearch(filters)} filters={filters} methods={methods} />
 
       <nav aria-label="Relatórios de pontualidade" className="mt-6 flex gap-1 overflow-x-auto border-b border-subtle">
         {TABS.map((tab) => (

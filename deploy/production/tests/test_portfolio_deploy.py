@@ -11,7 +11,7 @@ BASH = "C:/Program Files/Git/bin/bash.exe" if os.name == "nt" else "bash"
 STUB = r'''#!/usr/bin/env bash
 set -euo pipefail
 event() { echo "$1" >> "${ODONTOPIX_ROOT}/events"; }
-case "$(basename "$0")" in
+case "${0##*/}" in
 git)
   [[ "$*" != *rev-parse* ]] || echo abcdef123456
   ;;
@@ -52,24 +52,29 @@ docker)
       case "$*" in
         *"node -e"*)
           event old-inventory
-          [[ "${OLD_INVENTORY:-50}" == 50 ]]
+          cd "${ODONTOPIX_ROOT}/running-app"
+          node -e "$5"
           ;;
         *"app-1 npm run preflight:production"*)
           event old-preflight
           [[ "$(cat "${ODONTOPIX_ROOT}/schema")" == "${OLD_INVENTORY:-50}" ]]
           ;;
         *"select max(version)"*) cat "${ODONTOPIX_ROOT}/schema" ;;
-        *"where version=51"*)
-          if [[ "$(cat "${ODONTOPIX_ROOT}/schema")" == 51 ]]; then echo 1; else echo 0; fi
-          ;;
         *"select count(*) from general_sync_runs"*) echo 0 ;;
         *"pg_dump -Fc"*) event backup; echo test-dump ;;
         *"pg_restore -l"*) event backup-check; cat >/dev/null ;;
-        *"--single-transaction -f -"*)
-          event admin-migration
-          cat > "${ODONTOPIX_ROOT}/admin.sql"
-          [[ "${FAIL_ADMIN:-0}" == 0 ]] || exit 92
-          echo 51 > "${ODONTOPIX_ROOT}/schema"
+        *"ON_ERROR_STOP=1 --single-transaction -f -"*)
+          sql="$(cat)"
+          case "${sql}" in
+            *"create trigger trg_track_portfolio_daily_balance"*) version=51 ;;
+            *"create or replace function public.portfolio_report_date_v1"*) version=52 ;;
+            *) exit 92 ;;
+          esac
+          event "admin-${version}"
+          printf '%s\n' "${sql}" > "${ODONTOPIX_ROOT}/admin-${version}.sql"
+          [[ "$(cat "${ODONTOPIX_ROOT}/schema")" == "$((version-1))" ]] || exit 96
+          [[ "${FAIL_ADMIN:-0}" != "${version}" ]] || exit 97
+          echo "${version}" > "${ODONTOPIX_ROOT}/schema"
           ;;
         *) exit 93 ;;
       esac
@@ -92,6 +97,7 @@ class PortfolioDeployTest(unittest.TestCase):
             "deploy/production/guard-048-deploy.sh",
             "scripts/051-maintenance-sql.sh",
             "db/migrations/051_portfolio_daily_balances.sql",
+            "db/migrations/052_portfolio_report_date_parallel.sql",
         ):
             target = app / relative
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -117,7 +123,12 @@ class PortfolioDeployTest(unittest.TestCase):
             command.write_text(STUB, encoding="utf8", newline="\n")
             command.chmod(0o755)
 
-    def run_deploy(self, **options):
+    def run_deploy(self, *, missing_version=None, **options):
+        inventory = self.root / "running-app/db/migrations"
+        inventory.mkdir(parents=True, exist_ok=True)
+        for version in range(1, int(options.get("OLD_INVENTORY", "50")) + 1):
+            if version != missing_version:
+                (inventory / f"{version:03d}_fixture.sql").touch()
         root = self.root.as_posix()
         if os.name == "nt":
             root = "/" + root[0].lower() + root[2:]
@@ -129,20 +140,28 @@ class PortfolioDeployTest(unittest.TestCase):
     def test_first_deploy_orders_backup_admin_validation_and_cutover(self):
         result, events = self.run_deploy()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        expected = ["old-preflight", "build", "backup", "backup-check", "admin-migration",
+        expected = ["old-preflight", "build", "backup", "backup-check", "admin-51", "admin-52",
                     "runtime-migrations", "new-preflight", "timer-stop", "cutover", "health", "timer-start"]
         self.assertEqual(events, expected)
-        self.assertIn("create trigger trg_track_portfolio_daily_balance", (self.root / "admin.sql").read_text())
-        self.assertEqual((self.root / "schema").read_text().strip(), "51")
+        self.assertIn("pg_try_advisory_xact_lock(17483621,20260821)", (self.root / "admin-51.sql").read_text(encoding="utf8"))
+        migration = REPO / "db/migrations/052_portfolio_report_date_parallel.sql"
+        self.assertEqual((self.root / "admin-52.sql").read_text(encoding="utf8").strip(),
+                         migration.read_text(encoding="utf8").strip())
+        self.assertEqual((self.root / "schema").read_text().strip(), "52")
         self.assertFalse((self.root / "maintenance").exists())
 
-    def test_applied_migration_accepts_only_compatible_old_inventory(self):
-        (self.root / "schema").write_text("51\n")
+    def test_retry_after_052_failure_resumes_from_051(self):
+        failure, failed_events = self.run_deploy(FAIL_ADMIN="52")
+        self.assertNotEqual(failure.returncode, 0)
+        self.assertEqual(failed_events[-2:], ["admin-51", "admin-52"])
+        self.assertEqual((self.root / "schema").read_text().strip(), "51")
+        (self.root / "events").write_text("")
         result, events = self.run_deploy()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("old-inventory", events)
         self.assertNotIn("old-preflight", events)
-        self.assertNotIn("admin-migration", events)
+        self.assertNotIn("admin-51", events)
+        self.assertLess(events.index("admin-52"), events.index("runtime-migrations"))
         self.assertLess(events.index("new-preflight"), events.index("cutover"))
 
     def test_other_old_schema_remains_blocked(self):
@@ -152,21 +171,41 @@ class PortfolioDeployTest(unittest.TestCase):
         self.assertEqual(events, ["old-inventory", "old-preflight"])
 
     def test_admin_failure_keeps_old_app_and_timer(self):
-        result, events = self.run_deploy(FAIL_ADMIN="1")
+        result, events = self.run_deploy(FAIL_ADMIN="51")
         self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(events[-1], "admin-51")
         self.assertNotIn("runtime-migrations", events)
         self.assertNotIn("timer-stop", events)
         self.assertEqual((self.root / "running").read_text().strip(), "odontopix-app:old")
 
-    def test_retry_after_new_preflight_failure(self):
-        result, events = self.run_deploy(FAIL_NEW_PREFLIGHT="1")
+    def test_incomplete_inventory_blocks_retry(self):
+        (self.root / "schema").write_text("52\n")
+        result, events = self.run_deploy(OLD_INVENTORY="51", missing_version=49)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("admin-migration", events)
+        self.assertIn("Inventario de migrations da imagem invalido", result.stderr)
+        self.assertEqual(events, ["old-inventory"])
+
+    def test_retry_with_image_50_after_new_preflight_failure(self):
+        self.check_preflight_retry("50")
+
+    def test_retry_with_image_51_after_new_preflight_failure(self):
+        self.check_preflight_retry("51")
+
+    def check_preflight_retry(self, version):
+        (self.root / "schema").write_text(version + "\n")
+        result, events = self.run_deploy(OLD_INVENTORY=version, FAIL_NEW_PREFLIGHT="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("old-preflight", events)
+        self.assertIn("admin-52", events)
+        self.assertIn("new-preflight", events)
         self.assertNotIn("timer-stop", events)
         (self.root / "events").write_text("")
-        retry, retried_events = self.run_deploy()
+        retry, retried_events = self.run_deploy(OLD_INVENTORY=version)
         self.assertEqual(retry.returncode, 0, retry.stdout + retry.stderr)
-        self.assertNotIn("admin-migration", retried_events)
+        self.assertNotIn("admin-51", retried_events)
+        self.assertNotIn("admin-52", retried_events)
+        self.assertNotIn("old-preflight", retried_events)
+        self.assertIn("new-preflight", retried_events)
         self.assertIn("cutover", retried_events)
 
 

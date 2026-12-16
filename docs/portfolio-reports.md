@@ -47,18 +47,32 @@ com mudança de saldo. O trigger compara os saldos antes de escrever: consultas
 ao ERP sem alteração não atualizam a tabela. Não há novo agendamento, acesso ao
 ERP ou alteração do cálculo financeiro operacional.
 
+## Desempenho de Pontualidade
+
+A visão geral carrega os indicadores e as formas de pagamento. Ao abrir os
+filtros complementares, a tela solicita o catálogo atual de Associados em uma
+única consulta. O gráfico mensal é carregado ao acessar Reincidência.
+
+Datas repetidas são convertidas uma vez por texto dentro de cada consulta.
+Em Reincidência, o banco calcula os totais do recorte inteiro e consulta os
+detalhes só para os dez associados da página. Os resultados anteriores ficam
+ocultos durante uma nova consulta ou em caso de erro. A busca espera 200 ms
+após a digitação. Os demais filtros e a paginação iniciam a consulta de imediato.
+
 ## Ativação em produção
 
-Migration nova: `051_portfolio_daily_balances.sql`. Cria as tabelas
+A migration `051_portfolio_daily_balances.sql` cria as tabelas
 `portfolio_history_settings` e `portfolio_daily_balances`, o trigger
 `trg_track_portfolio_daily_balance` e as funções SQL
 `track_portfolio_daily_balance_v1()` e `portfolio_report_date_v1(text)`.
-Não há SQL Functions ou Edge Functions criadas fora de migration.
+A migration `052_portfolio_report_date_parallel.sql` atualiza
+`portfolio_report_date_v1(text)`. A validação do calendário evita a subtransação
+do bloco de exceções, incompatível com a execução paralela do PostgreSQL.
+Os formatos do ERP e a data de início da captura permanecem os mesmos.
 
-A migration deve rodar com o proprietário de `member_target_installments` ou
-com o administrador do banco. O usuário de runtime pode não ter esse privilégio.
-Ela concede apenas leitura das novas tabelas à role `odontoart_pix_app`; a
-captura usa a função de trigger com privilégio do proprietário da migration.
+O administrador do banco aplica a 051 e a 052 porque a criação do trigger e a
+substituição da função exigem privilégios do proprietário. A aplicação acessa
+as tabelas de histórico com permissão de leitura.
 
 No terminal Bash do servidor, sem sincronização ou jobs pendentes:
 
@@ -70,22 +84,17 @@ bash /opt/odontopix/app/deploy/production/docker-safe-deploy.sh
 DEPLOY
 ```
 
-O script constrói a imagem, cria e confere o backup e aplica somente a 051 com
-o administrador do contêiner PostgreSQL. A mesma transação adquire os locks de
-migração e worker, recusa trabalho pendente e confere os saldos iniciais.
-Depois executa o migrador normal e o preflight na imagem nova, troca somente o
-app e verifica sua saúde. Uma 051 já registrada não é reaplicada.
+O script constrói a imagem, cria e confere o backup e aplica em ordem somente as
+migrations pendentes. A 051 adquire os locks de migração e worker, recusa trabalho
+pendente e confere os saldos iniciais. A 052 verifica o inventário até a 051 e
+substitui a função em uma transação própria, sem recalcular saldos.
+O script executa o migrador normal e o preflight na imagem nova, troca somente o
+app e verifica sua saúde.
 
-Não é necessário aplicar a 051 antes desse comando, nem fornecer a senha
-administrativa à aplicação. A imagem 50 continua compatível com as tabelas
-adicionais da 051, permitindo repetir o deploy após uma falha de publicação.
-Essa exceção aceita somente o inventário exato 1–50 da imagem anterior com
-schema 51; outras diferenças continuam bloqueadas. A imagem nova sempre passa
-pelo preflight completo. Confira as duas telas e o início informado do histórico.
-
-A migration é transacional, com limite de espera por lock de 5 segundos e de
-execução de 120 segundos. Se houver disputa por lock, a transação é revertida;
-investigue a atividade antes de repetir. O banco não precisa ser reiniciado.
+Em uma nova tentativa após falha na publicação, as imagens 50 e 51 são compatíveis
+com o schema 52. A imagem 50 também é compatível com o schema 51. O script confere
+o inventário completo e a saúde da aplicação nesses casos. A imagem nova sempre
+passa pelo preflight completo.
 
 Reverter a imagem da aplicação é compatível com as novas tabelas. Preserve o
 histórico já coletado: rollback de código não exige apagar tabelas nem reverter

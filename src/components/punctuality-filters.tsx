@@ -1,7 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import Form from "next/form";
 import { useState } from "react";
+import { useFinancialReport } from "@/components/use-financial-report";
 import type { PaymentFilters } from "@/lib/payment-punctuality";
 import type { AssociadosFilterOptions } from "@/lib/associados-paginated";
 import { uniqueOptionsByValue } from "@/lib/punctuality-filter-options";
@@ -121,11 +123,10 @@ const scopeOptions: Option[] = [
 ];
 
 export function PunctualityFilters({
-  filters, methods, associatedOptions
+  filters, methods
 }: {
   filters: PaymentFilters;
   methods: string[];
-  associatedOptions: AssociadosFilterOptions;
 }) {
   const [plans, setPlans] = useState<string[]>(filters.plans);
   const [dues, setDues] = useState<string[]>(filters.dues.map(String));
@@ -141,17 +142,19 @@ export function PunctualityFilters({
   const [typeFilters, setTypeFilters] = useState(advanced.installmentType);
   const [campaignFilters, setCampaignFilters] = useState(advanced.campaign);
   const [batchFilters, setBatchFilters] = useState(advanced.batch);
-  const hasAdvancedFilters = Boolean(
+  const [advancedOpen, setAdvancedOpen] = useState(Boolean(
     advanced.query || advanced.code || advanced.installment ||
     advanced.dueDateFrom || advanced.dueDateTo ||
     advanced.paymentDateFrom || advanced.paymentDateTo ||
     advanced.paidPending !== "all" ||
     advanced.status.length || advanced.payment.length || advanced.receipt.length ||
     advanced.installmentType.length || advanced.campaign.length || advanced.batch.length
-  );
+  ));
+  const { data: associatedOptions, loading, error, retry } =
+    useFinancialReport<AssociadosFilterOptions>(null, "/api/associados/opcoes", advancedOpen);
 
   return (
-    <form action="/pontualidade" method="get" className="odonto-card mt-6 p-4 sm:p-5">
+    <Form action="/pontualidade" prefetch={false} className="odonto-card mt-6 p-4 sm:p-5">
       <input type="hidden" name="tab" value={filters.tab} />
       {plans.map((value) => <input key={value} type="hidden" name="plan" value={value} />)}
       {dues.map((value) => <input key={value} type="hidden" name="due" value={value} />)}
@@ -231,7 +234,7 @@ export function PunctualityFilters({
           </label>
         </div>
       ) : null}
-      <details open={hasAdvancedFilters}
+      <details open={advancedOpen} onToggle={event => setAdvancedOpen(event.currentTarget.open)}
         className="mt-5 min-w-0 rounded-xl border border-subtle bg-surface-secondary/60 p-3 sm:p-4">
         <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-sm font-semibold text-primary">
           <span>Filtros de Associados <span className="text-xs font-normal text-muted">(complementares)</span></span>
@@ -270,7 +273,11 @@ export function PunctualityFilters({
                 className="odonto-control w-full min-w-0 px-3 py-2 text-[13px]" />
             </label>
           ))}
-          {([
+          {loading && <p role="status" className="col-span-full text-sm text-secondary">Carregando opções dos filtros…</p>}
+          {error && <p role="alert" className="col-span-full text-sm text-danger">
+            {error} <button type="button" className="font-bold underline" onClick={retry}>Tentar novamente</button>
+          </p>}
+          {associatedOptions && ([
             ["Status de processamento", statusFilters, setStatusFilters, associatedOptions.status],
             ["Pagamento", paymentFilters, setPaymentFilters, associatedOptions.payment],
             ["Tipo de pagamento", receiptFilters, setReceiptFilters, associatedOptions.receipt],
@@ -294,6 +301,6 @@ export function PunctualityFilters({
       <p className="mt-3 text-xs leading-relaxed text-muted">
         O período usa a data de pagamento para parcelas quitadas, como em Associados, ou a data de vencimento, conforme a opção acima. Parcelas em aberto sempre usam o vencimento. Sem seleção de plano, dia ou forma de pagamento, todas as opções são consideradas.
       </p>
-    </form>
+    </Form>
   );
 }

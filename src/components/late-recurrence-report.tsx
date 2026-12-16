@@ -1,12 +1,13 @@
 "use client";
 
 import { Fragment, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
-import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { humanDate, money, percent, reportSearch, shiftDay, type RecurrenceFilters, type RecurrenceReportData, type ReportFilterOptions, type ReportScope } from "@/lib/portfolio-reports";
 import { buttonClass, controlClass, ReportScopeControls } from "@/components/report-scope";
 import { useFinancialReport } from "@/components/use-financial-report";
 
+const RecurrenceMonthlyChart = dynamic(() => import("@/components/recurrence-monthly-chart"));
 const outcomes = { latePaid: "Quitada com atraso", open: "Vencida em aberto", onTime: "Quitada no prazo", dueToday: "Vence hoje" };
 
 export function LateRecurrenceReport({ initialReport, initialFilters, options }: {
@@ -22,10 +23,7 @@ export function LateRecurrenceReport({ initialReport, initialFilters, options }:
   const [page, setPage] = useState(initialFilters.page);
   const invalid = Boolean(from && to && from > to) || Boolean(to && to > initialReport.today);
   const query = reportSearch(scope, { from, to, bucket, search, page });
-  const { data: report, loading, error, retry } = useFinancialReport(initialReport, "/api/reports/late-recurrence?" + query, !invalid);
-  const currentPage = report.page;
-  const visible = report.members;
-  const filtered = { length: report.matchedCount };
+  const { data: report, loading, error, retry } = useFinancialReport(initialReport, "/api/reports/late-recurrence?" + query, !invalid, search);
   const resetSelection = () => { setPage(0); setExpanded(null); setBucket(null); };
 
   return <section className="mt-6 min-w-0 space-y-5" aria-label="Reincidência de atraso" aria-busy={loading}>
@@ -53,9 +51,20 @@ export function LateRecurrenceReport({ initialReport, initialFilters, options }:
       </div>
       {invalid && <p role="alert" className="text-sm text-danger">A data inicial deve ser anterior ou igual à data final.</p>}
     </div>
-    {loading && <p role="status" className="text-sm text-primary">Atualizando reincidência…</p>}
     {error && <div role="alert" className="odonto-card p-4 text-sm text-primary">{error} <button className={buttonClass} onClick={retry}>Tentar novamente</button></div>}
     {!invalid && <>
+      {loading && <div role="status" className="space-y-5">
+        <div className="grid gap-4 border-y border-subtle py-5 sm:grid-cols-3">
+          <p className="flex h-20 items-center text-sm text-primary">Atualizando reincidência…</p>
+          <div aria-hidden="true" className="h-20 rounded-lg bg-surface-secondary" />
+          <div aria-hidden="true" className="h-20 rounded-lg bg-surface-secondary" />
+        </div>
+        <div aria-hidden="true" className="grid gap-5 lg:grid-cols-2">
+          <div className="odonto-card h-[22.5rem]" />
+          <div className="odonto-card h-[22.5rem]" />
+        </div>
+      </div>}
+      {report && <>
       <dl className="grid gap-4 border-y border-subtle py-5 sm:grid-cols-3">
         <div><dt className="text-sm text-primary">Associados reincidentes</dt><dd className="mt-1 text-3xl font-bold tabular-nums text-brand">{report.recurrent} <span className="text-sm font-normal text-primary">de {report.memberCount} analisados</span></dd>
           <p className="mt-1 text-xs text-primary">{percent(report.rate)} com 2 ou mais parcelas em atraso</p></div>
@@ -83,29 +92,24 @@ export function LateRecurrenceReport({ initialReport, initialFilters, options }:
           <h3 id="recurrence-months" className="font-bold text-primary">Atrasos por mês de vencimento</h3>
           <p className="mt-1 text-xs text-primary">Parcelas quitadas com atraso e parcelas ainda em aberto.</p>
           {report.memberCount ? <div className="mt-4 h-64 min-w-0" role="img" aria-label="Gráfico de parcelas em atraso por mês. Os valores individuais estão no detalhamento dos associados.">
-            <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-              <BarChart data={report.monthly} margin={{ top: 12, right: 5, left: -20, bottom: 0 }}>
-                <CartesianGrid vertical={false} stroke="var(--color-border-default)" />
-                <XAxis dataKey="month" tickFormatter={value => value.slice(5, 7) + "/" + value.slice(2, 4)} tick={{ fill: "var(--color-text-primary)", fontSize: 11 }} tickLine={false} axisLine={false} />
-                <YAxis allowDecimals={false} tick={{ fill: "var(--color-text-primary)", fontSize: 11 }} tickLine={false} axisLine={false} />
-                <Tooltip contentStyle={{ background: "var(--color-surface-primary)", borderColor: "var(--color-border-default)", color: "var(--color-text-primary)", borderRadius: 8 }} />
-                <Legend wrapperStyle={{ fontSize: 11, paddingTop: 12 }} />
-                <Bar dataKey="paid" name="Quitadas com atraso" stackId="late" fill="var(--color-brand-primary)" maxBarSize={48} isAnimationActive={false} />
-                <Bar dataKey="open" name="Vencidas em aberto" stackId="late" fill="var(--color-danger)" radius={[4, 4, 0, 0]} maxBarSize={48} isAnimationActive={false} />
-              </BarChart>
-            </ResponsiveContainer>
+            <RecurrenceMonthlyChart monthly={report.monthly} />
           </div> : <p className="py-20 text-center text-sm text-primary">Não há parcelas elegíveis neste período.</p>}
         </section>
       </div>
+      </>}
       <section className="odonto-card min-w-0 overflow-hidden" aria-labelledby="recurrence-members">
         <div className="flex flex-wrap items-center justify-between gap-3 p-4 sm:p-5">
-          <div><h3 id="recurrence-members" className="font-bold text-primary">Associados {bucket === null ? "analisados" : `· ${report.buckets[bucket].label.toLowerCase()}`}</h3>
-            <p aria-live="polite" className="mt-1 text-xs text-primary">{filtered.length} associados · ordenados por quantidade de atrasos</p></div>
+          <div><h3 id="recurrence-members" className="font-bold text-primary">Associados {report && (bucket === null ? "analisados" : `· ${report.buckets[bucket].label.toLowerCase()}`)}</h3>
+            <p aria-live="polite" className="mt-1 text-xs text-primary">{report ? `${report.matchedCount} associados · ordenados por quantidade de atrasos` : loading && "Buscando associados…"}</p></div>
           <div className="flex w-full flex-wrap gap-2 sm:w-auto">
-            <input className={controlClass + " sm:!w-64"} type="search" aria-label="Buscar associado por nome ou código" placeholder="Buscar nome ou código" value={search} onChange={event => { setSearch(event.target.value); setPage(0); }} />
+            <input className={controlClass + " sm:!w-64"} type="search" aria-label="Buscar associado por nome ou código" placeholder="Buscar nome ou código" value={search} onChange={event => { setSearch(event.target.value); setPage(0); setExpanded(null); }} />
             {bucket !== null && <button className={buttonClass} onClick={() => { setBucket(null); setPage(0); }}>Ver todos</button>}
           </div>
         </div>
+        {loading && <div aria-hidden="true" className="divide-y divide-[var(--color-border-subtle)]">
+          {Array.from({ length: 10 }, (_, index) => <div key={index} className="px-5 py-6"><div className="h-6 rounded bg-surface-secondary" /></div>)}
+        </div>}
+        {report && <>
         <p className="px-4 pb-3 text-xs text-primary lg:hidden">Deslize a tabela para ver todas as colunas e abrir as parcelas.</p>
         <div className="overflow-x-auto" tabIndex={0} aria-label="Tabela de associados com rolagem horizontal">
           <table className="w-full min-w-[780px] text-left text-sm">
@@ -115,7 +119,7 @@ export function LateRecurrenceReport({ initialReport, initialFilters, options }:
               <th scope="col" className="p-3 text-right">Quitadas com atraso</th><th scope="col" className="p-3 text-right">Em aberto</th>
               <th scope="col" className="p-3 text-right">Saldo vencido</th><th scope="col" className="p-3">Histórico</th>
             </tr></thead>
-            <tbody>{visible.map(member => <Fragment key={member.id}>
+            <tbody>{report.members.map(member => <Fragment key={member.id}>
               <tr className="border-t border-subtle hover:bg-surface-hover">
                 <th scope="row" className="px-5 py-4 font-semibold text-primary">{member.name}<span className="mt-1 block text-xs font-normal">{member.code}</span></th>
                 <td className="p-3 text-right tabular-nums"><strong>{member.late} / {member.total}</strong><span className="mt-1 block text-xs">{percent(member.rate)}</span></td>
@@ -136,13 +140,14 @@ export function LateRecurrenceReport({ initialReport, initialFilters, options }:
               </td></tr>}
             </Fragment>)}</tbody>
           </table>
-          {!visible.length && <p className="p-8 text-center text-sm text-primary">Nenhum associado encontrado. Altere o período, os filtros ou a busca.</p>}
+          {!report.members.length && <p className="p-8 text-center text-sm text-primary">Nenhum associado encontrado. Altere o período, os filtros ou a busca.</p>}
         </div>
         <div className="flex items-center justify-between gap-2 border-t border-subtle p-4 text-xs text-primary">
-          <span>Página {currentPage + 1} de {Math.max(1, Math.ceil(filtered.length / 10))}</span>
-          <div className="flex gap-2"><button className={buttonClass} disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>Anterior</button>
-            <button className={buttonClass} disabled={(currentPage + 1) * 10 >= filtered.length} onClick={() => setPage(currentPage + 1)}>Próxima</button></div>
+          <span>Página {report.page + 1} de {Math.max(1, Math.ceil(report.matchedCount / 10))}</span>
+          <div className="flex gap-2"><button className={buttonClass} disabled={report.page === 0} onClick={() => setPage(report.page - 1)}>Anterior</button>
+            <button className={buttonClass} disabled={(report.page + 1) * 10 >= report.matchedCount} onClick={() => setPage(report.page + 1)}>Próxima</button></div>
         </div>
+        </>}
       </section>
       <details className="text-xs leading-relaxed text-primary"><summary className="cursor-pointer font-semibold underline-offset-4 hover:underline">Como a reincidência é calculada</summary>
         <p className="mt-3 max-w-3xl">Reincidente é quem tem pelo menos duas parcelas em atraso no recorte. Cada parcela conta uma vez, mesmo vinculada a vários lotes. A proporção compara atrasos com parcelas analisadas do mesmo associado.</p>

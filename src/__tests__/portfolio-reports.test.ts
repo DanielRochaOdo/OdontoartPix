@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { dbQuery } from "@/lib/db/pool";
+import { dbQuery, getDbPool } from "@/lib/db/pool";
 import { getLateRecurrence, getPortfolioEvolution } from "@/lib/portfolio-report-data";
 import { buildPortfolioReport, emptyScope, money, readPortfolioDays, readRecurrenceFilters,
   readReportScope, reportToday, shiftDay, type PortfolioSource } from "@/lib/portfolio-reports";
@@ -48,6 +48,21 @@ describe("Evolução com histórico observado", () => {
 
 const integration = ["odontoart_pix_ci", "odontoart_pix_reports_test"].includes(process.env.DATABASE_NAME ?? "") && process.env.DATABASE_HOST === "127.0.0.1";
 describe.skipIf(!integration)("Relatórios e captura de saldo no PostgreSQL", () => {
+  it("interpreta o calendário do ERP durante uma consulta paralela", async () => {
+    const client = await getDbPool().connect();
+    try {
+      await client.query("begin");
+      await client.query("set local debug_parallel_query = on");
+      const result = await client.query<{ day: string | null }>(
+        `select public.portfolio_report_date_v1(value)::text as day
+         from unnest($1::text[]) with ordinality as dates(value, position) order by position`,
+        [["29/02/2000", "29/02/1900", "2024-02-29", "31/04/2024", "00/01/2024", "12/31/69", "01/01/70"]]
+      );
+      expect(result.rows.map(row => row.day)).toEqual(["2000-02-29", null, "2024-02-29", null, null, "2069-12-31", "1970-01-01"]);
+    } finally {
+      try { await client.query("rollback"); } finally { client.release(); }
+    }
+  });
   it("rejeita datas impossíveis e aceita os formatos existentes do ERP", async () => {
     const result = await dbQuery<{ parsed: (string | null)[] }>(`select array[
       portfolio_report_date_v1('31/02/2026')::text,
@@ -69,6 +84,7 @@ describe.skipIf(!integration)("Relatórios e captura de saldo no PostgreSQL", ()
       const member = (await dbQuery<{ id: string }>("insert into members(cpf,cpf_hash,name,external_user_code) values($1,$1,'Associado relatório','TESTE') returning id", [token])).rows[0].id;
       memberIds.push(member);
       const targets: string[] = [];
+      const linksByBatch = batches.map(() => [] as string[]);
       const fixtures = [
         { status: "paid", paid: 10000, pending: 0, due, payment },
         { status: "paid", paid: 6000, pending: 4000, due, payment },
@@ -86,25 +102,45 @@ describe.skipIf(!integration)("Relatórios e captura de saldo no PostgreSQL", ()
           values($1,$2,'clinico',$3,$4,10000,$5,$6,$7,'erp_explicit') returning id`,
         [member, code, row.due, row.payment, row.paid, row.pending, row.status])).rows[0].id;
         targets.push(target);
-        for (const [i, batch] of batches.entries()) await dbQuery(`insert into campaign_batch_members
-          (campaign_id,batch_id,member_id,target_installment_id,target_installment_ref_id,due_date_text,
-           installment_amount_cents,payment_amount_cents,total_pending_amount_cents,payment_status,payment_status_source,processing_status)
-          values($1,$2,$3,$4,$5,$6,10000,$7,$8,$9,'erp_explicit','completed')`,
-        [campaignIds[i], batch, member, code, target, row.due, row.paid, row.pending, row.status]);
+        for (const [i, batch] of batches.entries()) {
+          const link = await dbQuery<{ id: string }>(`insert into campaign_batch_members
+            (campaign_id,batch_id,member_id,target_installment_id,target_installment_ref_id,due_date_text,
+             installment_amount_cents,payment_amount_cents,total_pending_amount_cents,payment_status,payment_status_source,processing_status)
+            values($1,$2,$3,$4,$5,$6,10000,$7,$8,$9,'erp_explicit','completed') returning id`,
+          [campaignIds[i], batch, member, code, target, row.due, row.paid, row.pending, row.status]);
+          linksByBatch[i].push(link.rows[0].id);
+        }
       }
       const filters = { ...readRecurrenceFilters(new URLSearchParams(), today), campaigns: campaignIds };
       const report = await getLateRecurrence(filters, today);
       expect(report).toMatchObject({ memberCount: 1, recurrent: 1, latePaid: 1, open: 1, matchedCount: 1 });
-      expect(report.members[0]).toMatchObject({ total: 4, late: 2, pending: 4000, rate: 50 });
+      expect(report.buckets.map(bucket => bucket.count)).toEqual([0, 0, 1, 0]);
+      const eligibleLinks = linksByBatch.flatMap(links => [links[0], links[1], links[2], links[5]]);
+      const first = report.members[0];
+      expect(first).toMatchObject({ total: 4, late: 2, pending: 4000, rate: 50, href: "/associados/" + eligibleLinks.sort()[0] });
+      expect(first.items).toHaveLength(4);
+      expect(first.items[0]).toMatchObject({ id: targets[5], outcome: "dueToday", days: 0, payment: null });
+      expect(first.items.find(item => item.id === targets[0])).toMatchObject({ outcome: "latePaid", days: 5, payment });
+      expect(first.items.find(item => item.id === targets[1])).toMatchObject({ outcome: "open", days: 10, payment, pending: 4000 });
+      expect(first.items.find(item => item.id === targets[2])).toMatchObject({ outcome: "onTime", days: 0, payment: due });
+      const narrowed = await getLateRecurrence({ ...filters, batches: [batches[1]], plan: "clinico",
+        from: due, to: due, search: "teste", bucket: 2 }, today);
+      expect(narrowed.members).toMatchObject([{ total: 3, late: 2, href: "/associados/" + linksByBatch[1].slice(0, 3).sort()[0] }]);
+      expect(narrowed.monthly).toEqual([{ month: due.slice(0, 7), paid: 1, open: 1 }]);
       expect((await getLateRecurrence({ ...filters, campaigns: [campaignIds[0]], batches: [batches[1]] })).memberCount).toBe(0);
-      expect((await getLateRecurrence({ ...filters, bucket: 0 })).matchedCount).toBe(0);
+      expect(await getLateRecurrence({ ...filters, bucket: 0 }, today)).toMatchObject({
+        memberCount: 1, recurrent: 1, matchedCount: 0, members: [], monthly: report.monthly
+      });
       expect((await getLateRecurrence({ ...filters, search: "não existe" })).matchedCount).toBe(0);
       expect((await getLateRecurrence({ ...filters, page: 99 })).page).toBe(0);
       const evolution = await getPortfolioEvolution({ ...emptyScope, campaigns: campaignIds }, 30, today);
       expect(evolution).toMatchObject({ installmentCount: 7, partialBalance: 4000, undatedReceived: 10000 });
       expect(evolution.totals.received).toBe(26000);
       expect(evolution.points.at(-1)).toMatchObject({ pending: 14000, agreed: 10000 });
-      expect(evolution.points.slice(0, -1).every(point => point.pending === null)).toBe(true);
+      // A captura pode ter iniciado antes da criação das parcelas deste teste.
+      for (const point of evolution.points.slice(0, -1)) {
+        expect(point.pending).toBe(point.date < evolution.startedOn ? null : 0);
+      }
 
       const snapshot = () => dbQuery(`select pending_cents, agreed_cents, recorded_at::text, xmin::text from portfolio_daily_balances where target_installment_id=$1`, [targets[1]]);
       const before = (await snapshot()).rows;

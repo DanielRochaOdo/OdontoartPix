@@ -16,7 +16,11 @@ controlada; não reutilize overrides experimentais de /run após a consolidaçã
 Execute APENAS quando nao houver sincronizacao geral ativa:
 
 ```bash
-sudo bash /opt/odontopix/app/deploy/production/docker-safe-deploy.sh
+sudo bash -e <<'DEPLOY'
+git -C /opt/odontopix/app switch main
+git -C /opt/odontopix/app pull --ff-only origin main
+bash /opt/odontopix/app/deploy/production/docker-safe-deploy.sh
+DEPLOY
 ```
 
 O script atualiza main e constrói a imagem com o timer ATIVO, sem derrubar
@@ -25,13 +29,17 @@ gera backup PostgreSQL pg_dump -Fc, valida o indice do backup, executa
 migrations e preflight em container temporario da NOVA imagem e revalida
 se uma onda automatica iniciou durante o preparo.
 
-A migration 051 e aplicada automaticamente com o administrador do container
-PostgreSQL depois do backup, pois cria um trigger em tabela administrativa.
-Ela usa uma transacao com locks de migracao/worker, exige schema 50 completo
-e ausencia de sincronizacoes/jobs pendentes. Se ja estiver aplicada, e ignorada.
-Uma imagem anterior com inventario exato 1–50 e aceita no schema 51 por essa
-mudanca ser aditiva; o preflight completo continua obrigatorio na imagem nova.
-Demais transicoes de schema mantem as verificacoes existentes.
+Após o backup, o script aplica as migrations administrativas pendentes em ordem.
+A 051 cria o trigger dos saldos e exige o schema 50 completo, as travas de
+migração e do worker e ausência de sincronizações ou jobs pendentes. A 052
+atualiza a função de datas criada pela 051 e exige o schema 51 completo.
+Cada migration usa uma transação separada com o administrador do PostgreSQL.
+
+Se o deploy falhar, corrija a causa e repita o comando. O script confere o
+inventário de migrations e pula as já aplicadas. A imagem 50 pode permanecer
+ativa com o schema 51 ou 52 e a imagem 51 com o schema 52. Apenas essas três
+combinações permitem usar a verificação de saúde da imagem anterior no lugar
+do preflight antigo. A nova imagem sempre passa pelo preflight completo.
 
 Somente na etapa final cria a trava de manutencao
 /run/odontopix-worker-maintenance, para o watchdog nao religar o worker

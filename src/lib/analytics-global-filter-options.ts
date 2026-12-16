@@ -2,28 +2,21 @@ import { dbQuery } from "@/lib/db/pool";
 import type { AnalyticsPerfTrace } from "@/lib/analytics-performance";
 import type { AssociadosFilterOptions } from "@/lib/associados-paginated";
 
-/**
- * Read-only, unfiltered catalog for Visao Analitica ONLY.
- *
- * The old catalog ran ASSOCIADOS_CARD_BASE_SQL + FILTERED_SQL six times,
- * including date parsing, names, financial amounts, and representative links.
- * For the unfiltered catalog none of those enrichments are needed.
- *
- * Preserve the exact scope and normalization from getAssociadosCardFilterOptions({}):
- * active links -> one grouped canonical installment -> active member.
- * Entity facets use ALL eligible links, not the arbitrary representative link.
- */
+// O status depende de todos os vínculos por parcela. Para os demais filtros,
+// reduza as combinações antes de normalizar os textos e buscar nomes.
 export const ANALYTICS_GLOBAL_CATALOG_SQL = `
 with active_links as materialized (
-  select l.target_installment_ref_id, l.campaign_id, l.batch_id, l.processing_status
+  select l.target_installment_ref_id, l.campaign_id, l.batch_id, l.processing_status,
+         t.payment_status, t.payment_description, t.installment_type
     from campaign_batch_members l
     join campaign_batches b on b.id = l.batch_id and b.deleted_at is null
     join campaigns c on c.id = l.campaign_id and c.deleted_at is null
+    join member_target_installments t on t.id = l.target_installment_ref_id
+    join members m on m.id = t.member_id and m.deleted_at is null
    where l.deleted_at is null
      and l.target_installment_ref_id is not null
-), grouped as (
-  select target_installment_ref_id,
-         case
+), processing_states as (
+  select case
            when bool_or(processing_status = 'error') then 'error'
            when bool_or(processing_status = 'processing') then 'processing'
            when bool_or(processing_status = 'retrying') then 'retrying'
@@ -32,19 +25,13 @@ with active_links as materialized (
          end as processing_status
     from active_links
    group by target_installment_ref_id
-), normalized as materialized (
-  select g.target_installment_ref_id,
-         case translate(lower(trim(coalesce(g.processing_status, ''))),
-               'áàâãäéèêëíìîïóòôõöúùûüç', 'aaaaaeeeeiiiiooooouuuuc')
-           when 'pendente' then 'pending'
-           when 'processando' then 'processing'
-           when 'concluido' then 'completed'
-           when 'erro' then 'error'
-           when 'falhou' then 'failed'
-           when 'retry' then 'retrying'
-           else coalesce(nullif(lower(trim(g.processing_status)), ''), '-')
-         end as status_key,
-         case translate(lower(trim(coalesce(t.payment_status, ''))),
+), variants as (
+  select campaign_id, batch_id, payment_status, payment_description, installment_type,
+         grouping(payment_status) = 0 as is_payment
+    from active_links
+   group by grouping sets ((campaign_id, batch_id), (payment_status, payment_description, installment_type))
+), normalized as (
+  select case translate(lower(trim(coalesce(t.payment_status, ''))),
                'áàâãäéèêëíìîïóòôõöúùûüç', 'aaaaaeeeeiiiiooooouuuuc')
            when 'pago' then 'paid'
            when 'nao pago' then 'unpaid'
@@ -63,12 +50,10 @@ with active_links as materialized (
            when 'orto' then 'Orto'
            else '-'
          end as installment_type_label
-    from grouped g
-    join member_target_installments t on t.id = g.target_installment_ref_id
-    join members m on m.id = t.member_id and m.deleted_at is null
+    from variants t where t.is_payment
 ), values_by_facet as (
-  select 'status'::text as facet, status_key::text as value, status_key::text as label
-    from normalized
+  select 'status'::text as facet, processing_status as value, processing_status as label
+    from processing_states
   union all
   select 'payment', payment_key, payment_key from normalized
   union all
@@ -77,14 +62,10 @@ with active_links as materialized (
   select 'installmentType', installment_type_label, installment_type_label from normalized
   union all
   select 'campaign', c.id::text, c.name
-    from active_links l
-    join normalized n on n.target_installment_ref_id = l.target_installment_ref_id
-    join campaigns c on c.id = l.campaign_id
+    from variants e join campaigns c on c.id = e.campaign_id
   union all
   select 'batch', b.id::text, b.name
-    from active_links l
-    join normalized n on n.target_installment_ref_id = l.target_installment_ref_id
-    join campaign_batches b on b.id = l.batch_id
+    from variants e join campaign_batches b on b.id = e.batch_id
 )
 select distinct facet, value, label
   from values_by_facet

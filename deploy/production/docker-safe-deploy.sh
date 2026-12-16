@@ -82,31 +82,39 @@ git -C "${APP}" pull --ff-only origin main
 # 048 requires admin installation with all writers drained. Never allow the
 # ordinary runtime migration/cutover path to cross that schema boundary.
 SCHEMA_VERSION="$(docker exec odontopix-db-1 sh -lc \
-  'exec psql -X -v ON_ERROR_STOP=1 -A -t -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-postgres}" -c "select max(version) from public.schema_migrations"' | tr -d '[:space:]')"
+  'exec psql -X -v ON_ERROR_STOP=1 -A -t -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-postgres}" -c "select max(version) from public.schema_migrations having min(version)=1 and max(version)=count(*)"' | tr -d '[:space:]')"
+[[ "${SCHEMA_VERSION}" =~ ^[1-9][0-9]*$ ]] || { echo "Inventario de migrations ausente ou incompleto" >&2; exit 1; }
 HAS_048=0
 [ ! -f "${APP}/db/migrations/048_grouped_incremental_batch_totals_pilot.sql" ] || HAS_048=1
 SCHEMA_DECISION="$(bash "${APP}/deploy/production/guard-048-deploy.sh" "${SCHEMA_VERSION}" "${HAS_048}")"
+MIGRATION_051="${APP}/db/migrations/051_portfolio_daily_balances.sql"
+MIGRATION_052="${APP}/db/migrations/052_portfolio_report_date_parallel.sql"
+for migration in "${MIGRATION_051}" "${MIGRATION_052}"; do
+  [ -s "${migration}" ] || { echo "Migration ausente ou vazia: ${migration}" >&2; exit 1; }
+done
 if [ "${SCHEMA_DECISION}" = verify-running-image ]; then
-  # A failed cut after the additive 051 may leave the healthy schema-50 image running.
-  # Accept ONLY that exact inventory difference. Other schema transitions still fail closed.
-  ADDITIVE_051_RETRY=0
-  if [ "${SCHEMA_VERSION}" = 51 ] && [ -f "${APP}/db/migrations/051_portfolio_daily_balances.sql" ]; then
-    if docker exec odontopix-app-1 node -e '
+  # A failed cut may leave only the additive 051 and/or its compatible 052 fix ahead of the app.
+  RUNNING_VERSION=""
+  if [[ "${SCHEMA_VERSION}" == 51 || "${SCHEMA_VERSION}" == 52 ]]; then
+    RUNNING_VERSION="$(docker exec odontopix-app-1 node -e '
       const fs = require("node:fs");
       const versions = fs.readdirSync("db/migrations").filter(f => /^\d+_.*\.sql$/.test(f)).map(f => Number(f.split("_")[0])).sort((a,b) => a-b);
-      process.exit(versions.length === 50 && versions.every((v,i) => v === i+1) ? 0 : 1);
-    '; then
-      ADDITIVE_051_RETRY=1
+      if (!versions.length || !versions.every((v,i) => v === i+1)) throw new Error("Inventario de migrations da imagem invalido");
+      console.log(versions.length);
+    ')"
+  fi
+  case "${RUNNING_VERSION}:${SCHEMA_VERSION}" in
+    50:51|50:52|51:52)
       curl -fsS --max-time 5 "${HEALTH}" >/dev/null
-      echo "[051_ADDITIVE_IMAGE_COMPATIBLE] Imagem 50 em schema 51; preflight completo sera feito na imagem nova."
-    fi
-  fi
-  if [ "${ADDITIVE_051_RETRY}" -eq 0 ]; then
-    docker exec odontopix-app-1 npm run preflight:production || {
-      echo "[048_INCOMPATIBLE_RUNNING_IMAGE] Recupere a imagem compativel sem reiniciar o worker." >&2
-      exit 1
-    }
-  fi
+      echo "[PORTFOLIO_IMAGE_COMPATIBLE] Imagem ${RUNNING_VERSION} em schema ${SCHEMA_VERSION}; preflight completo sera feito na imagem nova."
+      ;;
+    *)
+      docker exec odontopix-app-1 npm run preflight:production || {
+        echo "[048_INCOMPATIBLE_RUNNING_IMAGE] Recupere a imagem compativel sem reiniciar o worker." >&2
+        exit 1
+      }
+      ;;
+  esac
 fi
 REV="$(git -C "${APP}" rev-parse --short=12 HEAD)"
 NEW_IMAGE="odontopix-app:${REV}"
@@ -128,26 +136,28 @@ docker exec odontopix-db-1 sh -lc \
 test -s "${DUMP}"
 docker exec -i odontopix-db-1 pg_restore -l < "${DUMP}" >/dev/null
 
-# 051 creates a trigger on an admin-owned table. Apply only this migration with
-# the database-container administrator, after backup and before runtime preflight.
-# Worker/migration advisory locks and idle checks live in the same SQL transaction.
-if [ -f "${APP}/db/migrations/051_portfolio_daily_balances.sql" ]; then
-  APPLIED_051="$(docker exec odontopix-db-1 sh -lc \
-    'exec psql -X -v ON_ERROR_STOP=1 -A -t -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-postgres}" -c "select count(*) from public.schema_migrations where version=51"' | tr -d '[:space:]')"
-  [[ "${APPLIED_051}" =~ ^[01]$ ]] || { echo "Estado da migration 051 invalido" >&2; exit 1; }
-  if [ "${APPLIED_051}" -eq 0 ]; then
-    ensure_idle
+# 051 creates an admin-owned function and 052 replaces it. Each transaction
+# verifies its predecessor under the migration lock before changing the database.
+apply_portfolio_migration() {
+  local version="$1" sql_file="$2"
+  if (( SCHEMA_VERSION >= version )); then
+    echo "[0${version}_MIGRATION_SKIPPED] Migration ja aplicada."
+    return 0
+  fi
+  ensure_idle
+  if [ "${version}" = 51 ]; then
     ADMIN_SQL="$(mktemp /tmp/odontopix-051-XXXXXXXX.sql)"
     bash "${APP}/scripts/051-maintenance-sql.sh" > "${ADMIN_SQL}"
     test -s "${ADMIN_SQL}"
-    echo "=== MIGRATION 051 COM ADMINISTRADOR DO BANCO ==="
-    docker exec -i odontopix-db-1 sh -lc \
-      'exec psql -X -v ON_ERROR_STOP=1 --single-transaction -f - -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-postgres}"' < "${ADMIN_SQL}"
-    echo "[051_MIGRATION_APPLIED] Historico de saldos iniciado."
-  else
-    echo "[051_MIGRATION_SKIPPED] Migration ja aplicada."
+    sql_file="${ADMIN_SQL}"
   fi
-fi
+  echo "=== MIGRATION 0${version} COM ADMINISTRADOR DO BANCO ==="
+  docker exec -i odontopix-db-1 sh -lc \
+    'exec psql -X -v ON_ERROR_STOP=1 --single-transaction -f - -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-postgres}"' < "${sql_file}"
+  echo "[0${version}_MIGRATION_APPLIED] Migration aplicada."
+}
+apply_portfolio_migration 51 "${MIGRATION_051}"
+apply_portfolio_migration 52 "${MIGRATION_052}"
 
 OVERRIDE="$(mktemp /tmp/odontopix-image-XXXXXXXX.yaml)"
 printf 'services:\n  app:\n    image: %s\n' "${NEW_IMAGE}" > "${OVERRIDE}"

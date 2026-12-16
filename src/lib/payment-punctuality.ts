@@ -292,26 +292,15 @@ export function aggregatePaymentRows(rows: Array<{
   };
 }
 
-const dateSql = (column: string) => `case
-  when btrim(coalesce(${column}, '')) ~ '^([1-9][0-9]{3})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])($|[T ])'
-    then to_date(left(btrim(${column}), 10), 'YYYY-MM-DD')
-  when btrim(coalesce(${column}, '')) ~ '^(0?[1-9]|[12][0-9]|3[01])/(0?[1-9]|1[0-2])/[1-9][0-9]{3}$'
-    then to_date(btrim(${column}), 'DD/MM/YYYY')
-  when btrim(coalesce(${column}, '')) ~ '^(0?[1-9]|1[0-2])/(0?[1-9]|[12][0-9]|3[01])/[0-9]{2}$'
-    then to_date(btrim(${column}), 'MM/DD/YY')
-  else null::date end`;
-
 const pixSql = PIX_DESCRIPTIONS.map((item) => "'" + item.replaceAll("'", "''") + "'").join(", ");
 
-export const PAYMENT_SOURCE_SQL = `with candidate as (
+const candidateSql = `with candidates as materialized (
   select canonical.id, canonical.member_id, m.name as member_name,
          canonical.external_installment_code, canonical.installment_type,
          canonical.due_date_text, canonical.payment_date_text,
          canonical.payment_status, canonical.payment_description,
          canonical.configured_payment_description,
-         canonical.paid_amount_cents, canonical.pending_amount_cents,
-         ${dateSql("canonical.due_date_text")} as due_raw,
-         ${dateSql("canonical.payment_date_text")} as payment_raw
+         canonical.paid_amount_cents, canonical.pending_amount_cents
   from member_target_installments canonical
   join members m on m.id = canonical.member_id and m.deleted_at is null
   where exists (
@@ -344,24 +333,24 @@ export const PAYMENT_SOURCE_SQL = `with candidate as (
           and lower(concat_ws(' ', search_campaign.name, search_batch.name, search_link.processing_status))
               like '%' || lower($9::jsonb->>'query') || '%'
       )
-    )
+    )`;
+
+// O mesmo texto aparece em milhares de parcelas. Converta uma vez por consulta
+// e preserve os formatos aceitos em Pontualidade (ISO, DD/MM/AAAA e MM/DD/AA).
+const normalizedSql = `
+), dates as materialized (
+  select value, case when value ~ '^[1-9][0-9]{3}-' or value ~ '^ *[0-9]{1,2}/[0-9]{1,2}/([1-9][0-9]{3}|[0-9]{2})$'
+    then public.portfolio_report_date_v1(value) end as day
+  from (
+    select due_date_text as value from candidates where due_date_text is not null
+    union
+    select payment_date_text from candidates where payment_date_text is not null
+  ) distinct_dates
 ), parsed as (
-  select *,
-    case
-      when due_date_text ~ '^[0-9]{4}-' and to_char(due_raw, 'YYYY-MM-DD') = left(btrim(due_date_text), 10) then due_raw
-      when due_date_text ~ '/' and length(split_part(due_date_text, '/', 3)) = 4
-       and to_char(due_raw, 'DD/MM/YYYY') = lpad(split_part(btrim(due_date_text), '/', 1), 2, '0') || '/' ||
-         lpad(split_part(btrim(due_date_text), '/', 2), 2, '0') || '/' || split_part(btrim(due_date_text), '/', 3) then due_raw
-      when due_date_text ~ '/' and length(split_part(due_date_text, '/', 3)) = 2 then due_raw
-      else null::date end as due_date,
-    case
-      when payment_date_text ~ '^[0-9]{4}-' and to_char(payment_raw, 'YYYY-MM-DD') = left(btrim(payment_date_text), 10) then payment_raw
-      when payment_date_text ~ '/' and length(split_part(payment_date_text, '/', 3)) = 4
-       and to_char(payment_raw, 'DD/MM/YYYY') = lpad(split_part(btrim(payment_date_text), '/', 1), 2, '0') || '/' ||
-         lpad(split_part(btrim(payment_date_text), '/', 2), 2, '0') || '/' || split_part(btrim(payment_date_text), '/', 3) then payment_raw
-      when payment_date_text ~ '/' and length(split_part(payment_date_text, '/', 3)) = 2 then payment_raw
-      else null::date end as payment_date
-  from candidate
+  select c.*, d.day as due_date, p.day as payment_date
+  from candidates c
+  left join dates d on d.value = c.due_date_text
+  left join dates p on p.value = c.payment_date_text
 ), normalized as (
   select *,
     coalesce(nullif(btrim(installment_type), ''), 'sem-classificacao') as plan,
@@ -391,7 +380,16 @@ export const PAYMENT_SOURCE_SQL = `with candidate as (
          or ($9::jsonb->>'paidPending' = 'yes'
               and payment_status = 'paid' and pending_amount_cents > 0)
          or ($9::jsonb->>'paidPending' = 'no' and coalesce(pending_amount_cents, 0) <= 0))
-), selected as (
+)`;
+
+// A conferência conta também pagamentos sem vencimento ou sem valor.
+// Só o relatório de pontualidade pode antecipar este corte.
+export const PAYMENT_SOURCE_SQL = candidateSql + `
+    and canonical.due_date_text is not null
+    and ((canonical.payment_status = 'paid' and canonical.paid_amount_cents is not null
+          and canonical.payment_date_text is not null and $7::text[] && array['paid', 'late']::text[])
+      or (canonical.payment_status = 'unpaid' and 'open' = any($7::text[])))
+` + normalizedSql + `, eligible as (
   select *, case when payment_status = 'unpaid'
       then greatest($6::date - due_date, 0)
       else greatest(payment_date - due_date, 0) end as days,
@@ -409,18 +407,15 @@ export const PAYMENT_SOURCE_SQL = `with candidate as (
     and ($4::int[] is null or due_day = any($4::int[]))
     and (payment_status = 'unpaid' or $5::text[] is null or method = any($5::text[]))
     and (
-      (payment_status = 'unpaid' and due_date < $6::date and 'open' = any($7::text[]))
+      (payment_status = 'unpaid' and due_date < $6::date)
       or (
-        payment_status = 'paid' and paid_amount_cents is not null
-        and payment_date is not null and payment_date <= $6::date
+        payment_status = 'paid' and payment_date <= $6::date
         and (
           (payment_date <= due_date and 'paid' = any($7::text[]))
           or (payment_date > due_date and 'late' = any($7::text[]))
         )
       )
     )
-), eligible as (
-  select * from selected
 )`;
 
 const groupQuery = PAYMENT_SOURCE_SQL + `
@@ -480,10 +475,8 @@ export async function getPaymentReport(filters: PaymentFilters) {
       lateRate: count ? lateCount / count * 100 : 0
     };
   });
-  const total = groups.find((item) => item.kind === "total") ?? {
-    kind: "total" as const, key: "all", label: "Todos os pagamentos", count: 0,
-    lateCount: 0, onTimeCount: 0, paidCount: 0, openCount: 0, averageDays: 0, lateAverageDays: 0, amountCents: 0, lateRate: 0
-  };
+  const total = groups.find((item) => item.kind === "total");
+  if (!total) throw new Error("A consulta de pontualidade não retornou o agrupamento total.");
   return { groups, total };
 }
 
@@ -503,7 +496,7 @@ export function sortPaymentGroups(groups: ReportGroup[], filters: PaymentFilters
 export async function getPaymentDateReconciliation(filters: PaymentFilters) {
   if (filters.dateBasis !== "payment" || filters.period === "all" || filters.dues.length ||
     !filters.scopes.includes("paid") && !filters.scopes.includes("late")) return null;
-  const source = PAYMENT_SOURCE_SQL.slice(0, PAYMENT_SOURCE_SQL.indexOf(", selected as ("));
+  const source = candidateSql + " and canonical.payment_date_text is not null" + normalizedSql;
   const result = await dbQuery<{
     matched_rows: number; paid_rows: number; missing_due_rows: number; missing_amount_rows: number;
   }>(source + `
@@ -523,10 +516,10 @@ export async function getPaymentDateReconciliation(filters: PaymentFilters) {
   `, queryValues(filters));
   const row = result.rows[0];
   return {
-    matchedRows: Number(row?.matched_rows ?? 0),
-    paidRows: Number(row?.paid_rows ?? 0),
-    missingDueRows: Number(row?.missing_due_rows ?? 0),
-    missingAmountRows: Number(row?.missing_amount_rows ?? 0)
+    matchedRows: row.matched_rows,
+    paidRows: row.paid_rows,
+    missingDueRows: row.missing_due_rows,
+    missingAmountRows: row.missing_amount_rows
   };
 }
 

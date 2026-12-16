@@ -42,10 +42,12 @@ describe("Pontualidade: integra filtros de Associados sem alterar analise", () =
   it("reaproveita dados reais de Associados e isola sua secao visual em grade responsiva", () => {
     const page = read("src/app/(protected)/pontualidade/page.tsx");
     const ui = read("src/components/punctuality-filters.tsx");
-    expect(page).toContain("getAssociadosCardFilterOptions()");
-    expect(page).toContain("associatedOptions={associatedOptions}");
+    const options = read("src/app/api/associados/opcoes/route.ts");
+    expect(page).not.toContain("getAssociadosCardFilterOptions()");
+    expect(options).toContain("getAssociadosCardFilterOptions()");
+    expect(ui).toContain('"/api/associados/opcoes", advancedOpen');
     expect(ui).toContain("Filtros de Associados");
-    expect(ui).toContain("open={hasAdvancedFilters}");
+    expect(ui).toContain("open={advancedOpen}");
     expect(ui).toContain("sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4");
     expect(ui).toContain("min-w-0");
     for (const name of ["status", "payment", "receipt", "installmentType", "campaign", "batch"]) {

@@ -24,23 +24,17 @@ export function PortfolioEvolution({ initialReport, initialScope, options, compa
   const [visible, setVisible] = useState({ pending: true, agreed: true, received: true });
   const query = reportSearch(scope, { days });
   const { data: history, loading, error, retry } = useFinancialReport(initialReport, "/api/reports/portfolio-evolution?" + query);
-  const final = history.points[history.points.length - 1];
-  const selected = history.points.find(point => point.date === selectedDay) ?? final;
-  const previous = history.points[history.points.indexOf(selected) - 1] ?? history.opening;
-  const delta = final.pending !== null && history.opening.pending !== null ? final.pending - history.opening.pending : null;
-  const average = history.totals.received / history.points.length;
   const selectDay = (date: string) => { setSelectedDay(date); setChartRevision(value => value + 1); };
-  const movements = history.points.filter(point => point.received || point.imported || point.pendingChange || point.agreedChange).slice().reverse();
   return <section id="evolucao-carteira" className="mt-6 min-w-0 space-y-5" aria-labelledby={compact ? "portfolio-compact-title" : "portfolio-title"} aria-busy={loading}>
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div><h2 id={compact ? "portfolio-compact-title" : "portfolio-title"} className="text-xl font-bold text-primary">Evolução diária da carteira</h2>
         <p className="mt-1 max-w-3xl text-sm text-primary">{compact ? "Últimos 30 dias · acompanha os filtros de campanha e lote acima." : "Acompanhe o saldo da carteira e entenda o que mudou em cada dia."}</p></div>
       {compact && <Link href={"/resumo-analise?tab=evolucao&" + query} className={buttonClass}>Ver análise completa</Link>}
     </div>
-    <p className="rounded-lg border border-default bg-surface-secondary px-4 py-3 text-xs leading-relaxed text-primary">
+    {history && <p className="rounded-lg border border-default bg-surface-secondary px-4 py-3 text-xs leading-relaxed text-primary">
       Saldos registrados a partir de <strong>{humanDate(history.startedOn)}</strong>. Os dias anteriores não têm histórico de saldos.
       O dia atual mostra a última informação disponível.
-    </p>
+    </p>}
     {!compact && <div className="odonto-card space-y-4 p-4 sm:p-5">
       <ReportScopeControls options={options} value={scope} onChange={setScope} />
       <div className="flex flex-wrap items-end gap-4">
@@ -49,12 +43,23 @@ export function PortfolioEvolution({ initialReport, initialScope, options, compa
             {[30, 60, 90, 180].map(value => <option key={value} value={value}>Últimos {value} dias</option>)}
           </select>
         </label>
-        <p className="pb-2 text-xs text-primary">{humanDate(history.points[0].date)} a {humanDate(history.today)} · {history.installmentCount.toLocaleString("pt-BR")} parcelas únicas</p>
+        {history && <p className="pb-2 text-xs text-primary">{humanDate(history.points[0].date)} a {humanDate(history.today)} · {history.installmentCount.toLocaleString("pt-BR")} parcelas únicas</p>}
       </div>
     </div>}
     {loading && <p role="status" className="text-sm text-primary">Atualizando evolução…</p>}
     {error && <div role="alert" className="odonto-card p-4 text-sm text-primary">{error} <button className={buttonClass} onClick={retry}>Tentar novamente</button></div>}
-    {!history.hasData ? <div className="odonto-card p-10 text-center text-sm text-primary">Não há parcelas para os filtros selecionados. Escolha outra campanha, lote ou tipo de parcela.</div> : <>
+    {history && renderResults(history)}
+  </section>;
+
+  function renderResults(history: PortfolioReport) {
+    if (!history.hasData) return <div className="odonto-card p-10 text-center text-sm text-primary">Não há parcelas para os filtros selecionados. Escolha outra campanha, lote ou tipo de parcela.</div>;
+    const final = history.points[history.points.length - 1];
+    const selected = history.points.find(point => point.date === selectedDay) ?? final;
+    const previous = history.points[history.points.indexOf(selected) - 1] ?? history.opening;
+    const delta = final.pending !== null && history.opening.pending !== null ? final.pending - history.opening.pending : null;
+    const average = history.totals.received / history.points.length;
+    const movements = history.points.filter(point => point.received || point.imported || point.pendingChange || point.agreedChange).slice().reverse();
+    return <>
       <dl className={`grid gap-4 border-y border-subtle py-5 sm:grid-cols-2 ${compact ? "xl:grid-cols-4" : "xl:grid-cols-5"}`}>
         <div><dt className="text-xs text-primary">Saldo pendente ao final</dt><dd className="mt-1 text-2xl font-bold tabular-nums text-brand">{money(final.pending)}</dd>
           <p className="mt-1 text-xs text-primary">{delta === null ? "Sem saldo anterior para comparação" : delta === 0 ? "Sem variação no período" : `${delta > 0 ? "Aumento" : "Redução"} de ${money(Math.abs(delta))} no período`}</p></div>
@@ -129,6 +134,6 @@ export function PortfolioEvolution({ initialReport, initialScope, options, compa
         </details>
       </>}
       <p className="max-w-4xl text-xs leading-relaxed text-primary">A evolução considera as parcelas atualmente vinculadas às campanhas e lotes selecionados. Novas entradas, pagamentos, acordos, exclusões e ajustes podem alterar os saldos. Acordo não é recebimento. Os recebimentos usam a data de pagamento informada no ERP; em pagamentos por etapas, o valor acumulado fica associado à data informada.</p>
-    </>}
-  </section>;
+    </>;
+  }
 }
