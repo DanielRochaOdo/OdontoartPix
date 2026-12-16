@@ -14,7 +14,7 @@ describe("terminal financial error scope", () => {
 
     expect(filtered).toContain("payment_status is null or payment_status not in ('paid', 'agreed', 'excluded')");
     expect(dashboard).toContain("cbm.payment_status is null or cbm.payment_status not in ('paid', 'agreed', 'excluded')");
-    expect(worker).toContain("payment_status is null or payment_status not in ('paid','agreed','excluded')");
+    expect(worker).toContain("cbm.payment_status is null or cbm.payment_status not in ('paid','agreed','excluded')");
   });
 
   it("faz o worker persistir a verdade tipada do analisador sem reclassificar pagamento", () => {

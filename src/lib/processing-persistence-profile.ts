@@ -4,10 +4,8 @@ export type PersistenceProfileStage =
   | "transaction"
   | "lock"
   | "contactUpsert"
-  | "historyDelete"
-  | "historyInsert"
-  | "planDelete"
-  | "planInsert"
+  | "historySync"
+  | "planSync"
   | "financialUpdateWithTriggers"
   | "jobProgressUpdate"
   | "uniqueTargetRecord";

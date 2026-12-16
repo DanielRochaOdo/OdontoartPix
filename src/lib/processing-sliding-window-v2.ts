@@ -1,7 +1,7 @@
 /**
  * Sliding Window V2: uma consulta inicial reserva ate o limite de vagas.
- * Depois, cada vaga liberada busca uma unica nova fatura, sem esperar
- * que as demais terminem. O mesmo worker conserva a trava global e
+ * Depois repoe somente as vagas ja liberadas, sem esperar que as demais
+ * terminem. O mesmo worker conserva a trava global e
  * os claims serializados, evitando corrida entre SELECT FOR UPDATE.
  */
 export type ContinuousWindowResult = {
@@ -12,6 +12,7 @@ export type ContinuousWindowResult = {
 };
 
 export async function runContinuousClaimedItems<T>(input: {
+  groupRefills?: boolean;
   maxItems: number;
   maxConcurrentItems: number;
   canClaim?: () => boolean;
@@ -27,65 +28,41 @@ export async function runContinuousClaimedItems<T>(input: {
 
   let claimed = 0;
   let claimCalls = 0;
-  let activeClaims = 0;
   let peakClaimed = 0;
   let drained = false;
-  let interrupted = false;
-  let firstError: unknown = null;
-  let claimQueue: Promise<void> = Promise.resolve();
+  const active = new Set<Promise<void>>();
+  let failure: { cause: unknown } | undefined;
 
-  function reserve(limit: number): Promise<T[]> {
-    const pending = claimQueue.then(async () => {
-      if (drained || interrupted || claimed >= maxItems || input.canClaim?.() === false) {
-        return [] as T[];
-      }
+  // Only the coordinator reserves work. Never wait to form a group: if a
+  // grouped commit releases multiple slots, refill up to eight in one SELECT.
+  // Each reserved item must settle even if a sibling or the next claim fails.
+  function start(item: T) {
+    const task = Promise.resolve().then(() => process(item))
+      .catch(cause => { failure ??= { cause }; })
+      .finally(() => { active.delete(task); });
+    active.add(task);
+  }
+
+  try {
+    while (!drained && claimed < maxItems && !failure) {
+      if (active.size === maxConcurrentItems) await Promise.race(active);
+      if (failure || input.canClaim?.() === false) break;
+      const free = maxConcurrentItems - active.size;
+      const limit = claimed === 0 ? free : Math.min(free, input.groupRefills ? 8 : 1);
       const count = Math.min(limit, maxItems - claimed);
       const items = await claim(count);
       claimCalls++;
-      if (items.length > count) {
-        throw new RangeError("Claim retornou mais itens que o limite reservado.");
-      }
+      if (items.length > count) throw new RangeError("Claim retornou mais itens que o limite reservado.");
       claimed += items.length;
-      activeClaims += items.length;
-      peakClaimed = Math.max(peakClaimed, activeClaims);
-      if (items.length < count) drained = true;
-      return items;
-    });
-    // Reserva serializada inclusive quando uma das consultas falha.
-    claimQueue = pending.then(() => undefined, () => undefined);
-    return pending;
-  }
-
-  // Um unico acesso ao banco pode preencher todas as vagas iniciais.
-  const initial = await reserve(Math.min(maxConcurrentItems, maxItems));
-  await Promise.all(initial.map(async (firstItem) => {
-    let item = firstItem;
-    while (true) {
-      // Todo item ja reservado deve ser concluido (ou falhar) antes de sair.
-      try {
-        await process(item);
-      } catch (error) {
-        interrupted = true;
-        firstError ??= error;
-      } finally {
-        activeClaims--;
-      }
-      if (interrupted) return;
-
-      let next: T[];
-      try {
-        next = await reserve(1);
-      } catch (error) {
-        interrupted = true;
-        firstError ??= error;
-        return;
-      }
-      if (next.length === 0) return;
-      item = next[0]!;
+      drained = items.length < count;
+      for (const item of items) start(item);
+      peakClaimed = Math.max(peakClaimed, active.size);
     }
-  }));
-
-  if (firstError) throw firstError;
+  } catch (cause) {
+    failure ??= { cause };
+  }
+  await Promise.all(active);
+  if (failure) throw failure.cause;
   return { claimed, claimCalls, peakClaimed, drained };
 }
 
@@ -95,6 +72,7 @@ export async function runContinuousClaimedItems<T>(input: {
  * os limites de tempo, tentativas e reserva sao mantidos pelo chamador.
  */
 export async function runContinuousTwoPassWindow<T>(input: {
+  groupRefills?: boolean;
   maxItems: number;
   maxConcurrentItems: number;
   canClaim?: () => boolean;
@@ -110,6 +88,7 @@ export async function runContinuousTwoPassWindow<T>(input: {
   primaryDrained: boolean;
 }> {
   const primary = await runContinuousClaimedItems({
+    groupRefills: input.groupRefills,
     maxItems: input.maxItems,
     maxConcurrentItems: input.maxConcurrentItems,
     canClaim: input.canClaim,

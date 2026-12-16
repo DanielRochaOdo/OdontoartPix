@@ -60,7 +60,7 @@ type GeneralSyncActivityRow = {
   campaign_name: string | null;
   batch_name: string | null;
   reason: string | null;
-  details: Record<string, unknown> | null;
+  processed_count: number;
   created_at: Date | string;
 };
 
@@ -154,7 +154,7 @@ function parseGeneralSyncFilters(filters: Record<string, unknown> | null | undef
 }
 
 function activityLabel(row: GeneralSyncActivityRow) {
-  const processedCount = Number(row.details?.processedCount ?? 0);
+  const processedCount = row.processed_count;
 
   switch (row.event_type) {
     case "dashboard_general_sync_batch_started":
@@ -269,22 +269,42 @@ async function getRunBatches(runId: string) {
   }
 }
 
+// Same four events as the compatibility view in 012. Filter on indexed UUIDs
+// before expanding events, instead of building JSON for every historical run.
+export const RUN_ACTIVITIES_SQL = `
+  select md5(event.prefix || r.id::text)::uuid as id, event.event_type,
+         null::text as campaign_name,
+         case when event.prefix = 'run-finish:' then r.current_batch_name end as batch_name,
+         case when event.prefix = 'run-finish:' then coalesce(r.cancel_reason, r.failure_reason) end as reason,
+         case when event.prefix = 'run-finish:' then r.processed_count else 0 end as processed_count,
+         event.created_at
+    from general_sync_runs r
+    cross join lateral (values
+      ('run-start:', 'dashboard_general_sync_started', r.created_at, true),
+      ('run-finish:', 'dashboard_general_sync_' || r.status, coalesce(r.finished_at, r.updated_at),
+       r.status in ('completed','completed_with_errors','failed','cancelled'))
+    ) event(prefix, event_type, created_at, visible)
+   where r.id = $1::uuid and event.visible
+  union all
+  select md5(event.prefix || b.id::text)::uuid, event.event_type, b.campaign_name,
+         b.batch_name, b.message, b.processed_count, event.created_at
+    from general_sync_run_batches b
+    cross join lateral (values
+      ('batch-start:', 'dashboard_general_sync_batch_started', coalesce(b.started_at,b.updated_at),
+       b.started_at is not null or b.status in ('queued','running','completed','completed_with_errors','failed','cancelled')),
+      ('batch-finish:', case when b.status = 'failed' then 'dashboard_general_sync_batch_failed'
+                             else 'dashboard_general_sync_batch_completed' end,
+       coalesce(b.finished_at,b.updated_at), b.status in ('completed','completed_with_errors','failed','cancelled'))
+    ) event(prefix, event_type, created_at, visible)
+   where b.run_id = $1::uuid and event.visible
+   order by created_at desc, id desc
+   limit 12`;
+
 async function getRunActivities(runId: string) {
   try {
     const result = await dbQuery<GeneralSyncActivityRow>(
-      `select id,
-              event_type,
-              campaign_name,
-              batch_name,
-              reason,
-              details,
-              created_at
-         from event_logs
-        where category = $1
-          and details->>'runId' = $2
-        order by created_at desc
-        limit 12`,
-      ["processing", runId]
+      RUN_ACTIVITIES_SQL,
+      [runId]
     );
 
     return result.rows;

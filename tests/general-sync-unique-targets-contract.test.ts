@@ -33,7 +33,8 @@ describe("general sync per-run canonical dedup contracts", () => {
     expect(dashboard).toContain('<AnimatedNumber value={currentUniqueUnpaid.total} />');
     expect(dashboard).toContain('percentage(currentUniqueUnpaid.processed, currentUniqueUnpaid.total)');
     expect(dashboard).toContain('const appliedSearchQuery = appliedSearchParams.toString()');
-    expect(dashboard).toContain('/api/dashboard/general-sync/unpaid-progress?');
+    expect(dashboard).toContain('observeUniqueUnpaidProgress(observedRunId, appliedFilterQuery, paused,');
+    expect(source("src/lib/processing-realtime.ts")).toContain('/api/dashboard/general-sync/unpaid-progress?');
     expect(dashboard).not.toContain("(runCounters?.processedItems ?? 0) + run.reusedCount");
     expect(source("src/lib/general-sync-start.ts")).toContain("snapshotEligibleGeneralSyncLinks(client, { runId, scheduled: false })");
     expect(source("src/lib/general-sync-scheduled-start.ts")).toContain("snapshotEligibleGeneralSyncLinks(client, { runId, scheduled: true })");

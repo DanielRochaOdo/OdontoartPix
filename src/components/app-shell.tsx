@@ -148,7 +148,7 @@ export function AppShell({
   return (
     <AutomaticSyncLockProvider initialEnabled={initialAutomaticSyncEnabled}>
       <div className="min-h-screen w-full bg-app text-primary">
-      <GlobalProcessingIndicator />
+      <GlobalProcessingIndicator canViewReplay={profile.role === "administrador" || profile.role === "operador"} />
 
       {!focusMode ? (
         <>

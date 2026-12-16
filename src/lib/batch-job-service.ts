@@ -1,5 +1,9 @@
 import { notifyWorkerWakeup } from "@/lib/worker-wakeup-channel";
-import { generalSyncUniqueTargetsEnabled, reuseSuccessfulGeneralSyncTargets } from "@/lib/general-sync-unique-targets";
+import {
+  checkedGeneralSyncLinks,
+  generalSyncUniqueTargetsEnabled,
+  reuseSuccessfulGeneralSyncTargets
+} from "@/lib/general-sync-unique-targets";
 import type { PoolClient } from "pg";
 import { dbQuery } from "@/lib/db/pool";
 import { clientQuery, withTransaction } from "@/lib/db/transaction";
@@ -238,12 +242,33 @@ function reusableResultPredicate(startParameter: number, finishParameter: number
 async function reopenUnpaidMembersForManualProcessing(
   client: PoolClient,
   batchId: string,
-  resetAttempts = false,
-  reuseWindow: ReuseWindow | null = null
+  resetAttempts: boolean,
+  reuseWindow: ReuseWindow | null,
+  scheduledReuseRunId: string | null
 ) {
+  // Completed links served by this run can stay completed until reuse updates
+  // their timestamps. Preserve claim cleanup and the status transitions used
+  // by the replay trigger (014) when a link still has associated requests.
+  const skipServed = scheduledReuseRunId ? `and not exists (
+          select 1 from (${checkedGeneralSyncLinks(5, 1)}) checked
+           where checked.member_link_id = cbm.id
+             and cbm.processing_status = 'completed'
+             and cbm.claim_token is null and cbm.claimed_at is null
+             and cbm.processing_owner is null
+             and cbm.processing_started_at is null and cbm.processing_heartbeat_at is null
+             and not exists (
+               select 1 from filtered_error_reprocess_items replay
+                where replay.member_link_id = checked.member_link_id
+             )
+             and not exists (
+               select 1 from dashboard_error_reprocess_items replay
+                where replay.campaign_batch_member_id = checked.member_link_id
+                  and replay.status in ('queued', 'processing', 'retrying')
+             )
+        )` : "";
   await clientQuery(
     client,
-    `update campaign_batch_members
+    `update campaign_batch_members cbm
         set processing_status = 'pending',
             last_error = null,
             next_retry_at = null,
@@ -263,8 +288,10 @@ async function reopenUnpaidMembersForManualProcessing(
         and (
           $3::timestamptz is null
           or (${reusableResultPredicate(3, 4)}) is not true
-        )`,
-    [batchId, resetAttempts, reuseWindow?.startedAt ?? null, reuseWindow?.finishedAt ?? null]
+        )
+        ${skipServed}`,
+    [batchId, resetAttempts, reuseWindow?.startedAt ?? null, reuseWindow?.finishedAt ?? null,
+      ...(scheduledReuseRunId ? [scheduledReuseRunId] : [])]
   );
 }
 
@@ -413,17 +440,19 @@ export async function enqueueBatchJobWithReuse(input: {
 
     const activeJob = activeResult.rows[0] ?? null;
 
+    // Link every dashboard job to its run, independently of the feature flag.
+    // The flag controls only the reuse behavior.
+    const runId = processingOrigin === "dashboard" ? input.generalSyncRunId ?? null : null;
+    const reuseRunId = generalSyncUniqueTargetsEnabled() ? runId : null;
     if (!includeErrors) {
-      await reopenUnpaidMembersForManualProcessing(client, input.batchId, scheduledRecheck, reuseWindow);
+      await reopenUnpaidMembersForManualProcessing(
+        client, input.batchId, scheduledRecheck, reuseWindow, scheduledRecheck ? reuseRunId : null
+      );
       await normalizeExhaustedMembers(client, input.batchId, config.maxAttemptsPerItem);
     } else if (!activeJob?.include_errors) {
       await requestErroredMembers(client, input.batchId);
     }
 
-    // Link every dashboard job to its run, independently of the feature flag.
-    // The flag controls only the reuse behavior.
-    const runId = processingOrigin === "dashboard" ? input.generalSyncRunId ?? null : null;
-    const reuseRunId = generalSyncUniqueTargetsEnabled() ? runId : null;
     const runReusedCount = await reuseSuccessfulGeneralSyncTargets(client, {
       runId: reuseRunId,
       batchId: input.batchId

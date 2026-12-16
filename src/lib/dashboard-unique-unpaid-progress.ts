@@ -31,20 +31,65 @@ export const DASHBOARD_UNIQUE_UNPAID_PROGRESS_SQL = `with selected_targets as ma
         where canonical.payment_status = 'unpaid'
      ), checked_run as materialized (select target_installment_ref_id from general_sync_run_installments where run_id=$1::uuid) select count(*)::int as total,count(checked.target_installment_ref_id)::int as processed from unpaid_targets u left join checked_run checked on checked.target_installment_ref_id=u.id`;
 
+// Global indicator: start at the unique canonical row, not at every link.
+// A semi-join preserves one row per target. Test batch membership against the
+// small live batch set without probing the changing link heap once per batch.
+const CHANGING_LINKS_PROGRESS_SQL = `
+  with checked_run as materialized (
+    select target_installment_ref_id
+      from general_sync_run_installments where run_id = $1::uuid
+  )
+  select count(*)::int as total, count(checked.target_installment_ref_id)::int as processed
+    from member_target_installments canonical
+    left join checked_run checked on checked.target_installment_ref_id = canonical.id
+   where canonical.payment_status = 'unpaid'
+     and exists (
+       select 1 from campaign_batch_members link
+        where link.target_installment_ref_id = canonical.id and link.deleted_at is null
+          and (link.batch_id in (
+            select b.id from campaign_batches b join campaigns c on c.id = b.campaign_id
+             where b.deleted_at is null and c.deleted_at is null
+          )) is true
+     )`;
+
+// The covering index is inexpensive when VACUUM has marked all pages visible.
+// During writes, looking up visibility in the heap per link can cost much more
+// than scanning the table once. Catalog estimates only choose the access path.
+// Both branches count live data in the same snapshot, with empty filter arrays.
+export const DASHBOARD_GLOBAL_UNPAID_PROGRESS_SQL = `
+  with link_stats as materialized (
+    select relpages > 0 and relallvisible = relpages
+       and current_setting('track_counts') = 'on'
+       and pg_stat_get_dead_tuples(oid) = 0
+       and pg_stat_get_ins_since_vacuum(oid) = 0
+       and pg_stat_get_xact_tuples_inserted(oid) = 0
+       and pg_stat_get_xact_tuples_updated(oid) = 0
+       and pg_stat_get_xact_tuples_deleted(oid) = 0 as all_visible
+      from pg_catalog.pg_class
+     where oid = 'campaign_batch_members'::regclass
+  )
+  select * from (${DASHBOARD_UNIQUE_UNPAID_PROGRESS_SQL}) indexed_links
+   where (select all_visible from link_stats)
+  union all
+  select * from (${CHANGING_LINKS_PROGRESS_SQL}) changing_links
+   where not (select all_visible from link_stats)`;
+
 export async function getDashboardUniqueUnpaidProgress(input: {
   runId: string;
   campaignIds: string[];
   batchIds: string[];
 }): Promise<{ processed: number; total: number }> {
   return getProgressSingleFlight().run(input, async (scope) => {
+    const filtered = scope.campaignIds.length > 0 || scope.batchIds.length > 0;
     const result = await dbQuery<{ processed: number; total: number }>(
-      DASHBOARD_UNIQUE_UNPAID_PROGRESS_SQL,
+      filtered ? DASHBOARD_UNIQUE_UNPAID_PROGRESS_SQL : DASHBOARD_GLOBAL_UNPAID_PROGRESS_SQL,
       [scope.runId, scope.campaignIds, scope.batchIds]
     );
-
-    return {
-      processed: Number(result.rows[0]?.processed ?? 0),
-      total: Number(result.rows[0]?.total ?? 0)
-    };
+    const counts = result.rows[0];
+    if (result.rows.length !== 1 || !counts || !Number.isSafeInteger(counts.processed) || !Number.isSafeInteger(counts.total)
+      || counts.processed < 0 || counts.processed > counts.total) {
+      throw new Error("Contagem de parcelas pendentes ausente ou inconsistente na sincronização geral.");
+    }
+    return counts;
   });
 }

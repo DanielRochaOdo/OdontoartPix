@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   enqueueBatchJob,
   enqueueBatchJobWithReuse,
@@ -12,6 +12,7 @@ import { createLocalGeneralSyncRun } from "@/lib/general-sync-start";
 import { advanceClaimedLocalGeneralSyncRun } from "@/lib/general-sync-advance";
 import { reconcileClaimedLocalGeneralSyncRun } from "@/lib/general-sync-reconcile";
 import { getGeneralSyncRun } from "@/lib/general-sync-read";
+import { reuseSuccessfulGeneralSyncTargets } from "@/lib/general-sync-unique-targets";
 import { queueMemberReprocess } from "@/lib/member-reprocess-queue";
 import { resetProcessingConfigForTests } from "@/lib/processing-config";
 
@@ -107,6 +108,14 @@ async function allowHistoricErpCheck(batchId: string) {
       )`,
     [batchId]
   );
+}
+
+async function createScheduledRun() {
+  const run = await getDbPool().query<{ id: string }>(
+    `insert into general_sync_runs(request_key, status, trigger_source, sync_mode)
+     values ($1, 'running', 'scheduled', 'scheduled_recheck') returning id`, [randomUUID()]
+  );
+  return run.rows[0]!.id;
 }
 
 describeDatabase("processing integration regression", () => {
@@ -346,6 +355,122 @@ describeDatabase("processing integration regression", () => {
 
     expect(result.reusedCount).toBe(0);
     expect(result.job?.total_items).toBe(1);
+  });
+
+  it.each([true, false])("rechecagem respeita o escopo inicial, retomada e erros com reuso %s", async enabled => {
+    const campaignId = await createCampaign();
+    const sourceId = await createBatch(campaignId, "Origem");
+    const batchId = await createBatch(campaignId, "Destino");
+    const links: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const member = await createMemberLink({ campaignId, batchId, processingStatus: "completed" });
+      links.push(member.memberLinkId);
+    }
+    const [served, sameBatch, noSnapshot, unchecked, residualClaim, replay] = links;
+    const pool = getDbPool();
+    const runId = await createScheduledRun();
+    await pool.query(
+      `insert into general_sync_run_eligible_links(run_id, member_link_id, batch_id, target_installment_ref_id)
+       select $1, id, batch_id, target_installment_ref_id from campaign_batch_members
+        where batch_id = $2 and id <> $3`, [runId, batchId, noSnapshot]
+    );
+    await pool.query(
+      `insert into general_sync_run_installments(run_id, target_installment_ref_id, source_batch_id)
+       select $1, target_installment_ref_id, case when id = $3 then batch_id else $4::uuid end
+         from campaign_batch_members where batch_id = $2 and id <> $5`,
+      [runId, batchId, sameBatch, sourceId, unchecked]
+    );
+    await pool.query(
+      "update campaign_batch_members set claim_token = gen_random_uuid(), claimed_at = now() where id = $1",
+      [residualClaim]
+    );
+    await pool.query(
+      `insert into dashboard_error_reprocess_items(request_id, run_id, batch_id, campaign_batch_member_id)
+       values (gen_random_uuid(), $1, $2, $3)`, [runId, batchId, replay]
+    );
+    await pool.query(
+      `with request as (insert into filtered_error_reprocess_requests default values returning id)
+       insert into filtered_error_reprocess_items(request_id, member_link_id, campaign_id, batch_id)
+       select id, $1, $2, $3 from request`, [replay, campaignId, batchId]
+    );
+    vi.stubEnv("GENERAL_SYNC_UNIQUE_TARGETS_ENABLED", String(enabled));
+    try {
+      const result = await enqueueBatchJobWithReuse({
+        campaignId, batchId, requestedBy, scheduledRecheck: true,
+        processingOrigin: "dashboard", generalSyncRunId: runId
+      });
+      expect(result.reusedCount).toBe(enabled ? 3 : 0);
+      expect(result.job?.total_items).toBe(enabled ? 2 : 6);
+      const state = await pool.query(
+        `select id, processing_status, claim_token, claimed_at, next_check_at > now() as scheduled
+           from campaign_batch_members where batch_id = $1`, [batchId]
+      );
+      expect(state.rows).toHaveLength(6);
+      for (const row of state.rows) {
+        const checked = enabled && [served, sameBatch, residualClaim, replay].includes(row.id);
+        expect(row).toMatchObject({
+          processing_status: checked ? "completed" : "pending",
+          scheduled: checked ? true : null, claim_token: null, claimed_at: null
+        });
+      }
+      const requests = await pool.query(
+        `select status from dashboard_error_reprocess_items where campaign_batch_member_id = $1
+         union all select status from filtered_error_reprocess_items where member_link_id = $1`, [replay]
+      );
+      expect(requests.rows.map(row => row.status)).toEqual(Array(2).fill(enabled ? "resolved" : "queued"));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("conta somente o vinculo efetivamente atualizado apos aguardar uma reserva concorrente", async () => {
+    const campaignId = await createCampaign();
+    const sourceId = await createBatch(campaignId, "Origem");
+    const batchId = await createBatch(campaignId, "Destino");
+    const { memberLinkId } = await createMemberLink({ campaignId, batchId });
+    const runId = await createScheduledRun();
+    const pool = getDbPool();
+    await pool.query(
+      `with eligible as (
+         insert into general_sync_run_eligible_links(run_id, member_link_id, batch_id, target_installment_ref_id)
+         select $1, id, batch_id, target_installment_ref_id from campaign_batch_members where id = $2
+         returning run_id, target_installment_ref_id
+       )
+       insert into general_sync_run_installments(run_id, target_installment_ref_id, source_batch_id)
+       select run_id, target_installment_ref_id, $3 from eligible`, [runId, memberLinkId, sourceId]
+    );
+    const blocker = await pool.connect();
+    const reader = await pool.connect();
+    try {
+      await blocker.query("begin");
+      await blocker.query(
+        "update campaign_batch_members set processing_status = 'processing' where id = $1", [memberLinkId]
+      );
+      await reader.query("begin isolation level read committed");
+      const pid = (await reader.query("select pg_backend_pid() as pid")).rows[0].pid;
+      const reuse = reuseSuccessfulGeneralSyncTargets(reader, { runId, batchId })
+        .then(count => ({ count }), error => ({ error }));
+      let waiting = false;
+      const deadline = Date.now() + 2500;
+      while (!waiting && Date.now() < deadline) {
+        waiting = (await blocker.query(
+          "select pg_backend_pid() = any(pg_blocking_pids($1)) as waiting", [pid]
+        )).rows[0].waiting;
+        if (!waiting) await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      expect(waiting).toBe(true);
+      await blocker.query("commit");
+      const outcome = await reuse;
+      if ("error" in outcome) throw outcome.error;
+      expect(outcome.count).toBe(0);
+      const state = await reader.query("select processing_status from campaign_batch_members where id = $1", [memberLinkId]);
+      expect(state.rows[0].processing_status).toBe("processing");
+    } finally {
+      await blocker.query("rollback");
+      await reader.query("rollback");
+      blocker.release();
+      reader.release();
+    }
   });
 
   it("sincronizacao agendada conclui lote reaproveitado sem criar segundo job", async () => {

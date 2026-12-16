@@ -1,11 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { listenMetricsSync } from "@/lib/metrics-sync";
 import {
-  getDashboardErrorReplaySnapshot,
-  getProcessingActiveSnapshot,
-  subscribeProcessingRealtime,
+  observeDashboardErrorReplay,
+  observeProcessingActive,
   type DashboardErrorReplaySnapshot,
   type ProcessingActiveSnapshot
 } from "@/lib/processing-realtime";
@@ -29,15 +27,6 @@ const EMPTY: ActiveProcessing = {
   origins: { manual: 0, dashboard: 0, unknown: 0 },
   scopes: { campaign: 0, batch: 0, member: 0, dashboard: 0 },
   generalSync: null
-};
-
-const EMPTY_ERROR_REPLAY: ErrorReplayStatus = {
-  requestedCount: 0,
-  queuedCount: 0,
-  processingCount: 0,
-  resolvedCount: 0,
-  failedCount: 0,
-  activities: []
 };
 
 function integer(value: number) {
@@ -76,82 +65,39 @@ function relativeTime(value: string) {
   return `há ${Math.floor(seconds / 60)}min`;
 }
 
-export function GlobalProcessingIndicator() {
+export function GlobalProcessingIndicator({ canViewReplay }: { canViewReplay: boolean }) {
   const [processing, setProcessing] = useState(EMPTY);
-  const [errorReplay, setErrorReplay] = useState(EMPTY_ERROR_REPLAY);
+  const [errorReplay, setErrorReplay] = useState<ErrorReplayStatus | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [replayError, setReplayError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
 
-  useEffect(() => {
-    let mounted = true;
-    let loading = false;
-
-    async function load() {
-      if (!mounted || loading || document.visibilityState !== "visible") return;
-      loading = true;
-      try {
-        const snapshot = await getProcessingActiveSnapshot();
-        if (mounted && snapshot) {
-          setProcessing(snapshot);
-          if (!snapshot.generalSync?.id) setErrorReplay(EMPTY_ERROR_REPLAY);
-        }
-      } catch {
-        // Realtime/observabilidade nao deve interromper a navegacao global.
-      } finally {
-        loading = false;
-      }
-    }
-
-    const refreshNow = () => void load();
-    const stopMetricsSync = listenMetricsSync(refreshNow);
-    const stopRealtime = subscribeProcessingRealtime(refreshNow);
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible") void load();
-    };
-
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    void load();
-
-    return () => {
-      mounted = false;
-      stopMetricsSync();
-      stopRealtime();
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-    };
-  }, []);
+  useEffect(() => observeProcessingActive((snapshot, error) => {
+    setLoadError(error);
+    setProcessing(snapshot ?? EMPTY);
+    if (!snapshot?.active) setOpen(false);
+  }), []);
 
   const generalSyncId = processing.generalSync?.id ?? null;
 
   useEffect(() => {
-    if (!open || !generalSyncId) return;
+    setErrorReplay(null);
+    setReplayError(null);
+    if (!canViewReplay || !open || !generalSyncId) return;
+    return observeDashboardErrorReplay(generalSyncId, (snapshot, error) => {
+      setErrorReplay(snapshot);
+      setReplayError(error);
+    });
+  }, [canViewReplay, generalSyncId, open]);
 
-    let mounted = true;
-    let loading = false;
-    async function loadReplayStatus() {
-      if (loading || document.visibilityState !== "visible") return;
-      loading = true;
-      try {
-        const snapshot = await getDashboardErrorReplaySnapshot(generalSyncId);
-        if (mounted && snapshot) setErrorReplay(snapshot);
-      } catch {
-        // A observabilidade dos erros nao deve interromper o processamento.
-      } finally {
-        loading = false;
-      }
-    }
-
-    const stopRealtime = subscribeProcessingRealtime(() => void loadReplayStatus());
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible") void loadReplayStatus();
-    };
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    void loadReplayStatus();
-
-    return () => {
-      mounted = false;
-      stopRealtime();
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-    };
-  }, [generalSyncId, open]);
+  if (loadError) {
+    return (
+      <span role="alert" title={loadError}
+        className="fixed right-5 top-5 z-[60] grid h-12 w-12 place-items-center rounded-full bg-red-800 font-bold text-white">
+        <span aria-hidden="true">!</span><span className="sr-only">{loadError}</span>
+      </span>
+    );
+  }
 
   if (!processing.active) return null;
 
@@ -170,7 +116,7 @@ export function GlobalProcessingIndicator() {
     : `${Math.round(percentage)}%`;
   const sourceLabel = processingSourceLabel(processing);
   const deferredCount = processing.deferredJobCount ?? 0;
-  const hasErrorReplay = errorReplay.requestedCount > 0;
+  const hasErrorReplay = errorReplay && errorReplay.runId === generalSyncId && errorReplay.requestedCount > 0;
 
   return (
     <>
@@ -280,6 +226,10 @@ export function GlobalProcessingIndicator() {
               <Metric label="Erros atuais" value={integer(progress.errorItems)} />
             </div>
 
+            {isGeneralSync && !financial ? (
+              <p role="alert" className="mt-3 text-sm text-red-600 dark:text-red-300">Progresso das parcelas únicas indisponível.</p>
+            ) : null}
+            {replayError ? <p role="alert" className="mt-3 text-sm text-red-600 dark:text-red-300">{replayError}</p> : null}
             {processing.generalSync && hasErrorReplay ? (
               <div className="mt-5 rounded-2xl border border-amber-200 bg-amber-50/70 p-4 dark:border-amber-900 dark:bg-amber-950/20">
                 <div className="flex items-center justify-between gap-3">

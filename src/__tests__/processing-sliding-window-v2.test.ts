@@ -5,6 +5,53 @@ import {
 } from "@/lib/processing-sliding-window-v2";
 
 describe("Sliding Window V2", () => {
+  it("agrupa apenas vagas livres após uma confirmação em grupo, sem duplicar trabalho", async () => {
+    const limits: number[] = [];
+    const seen: number[] = [];
+    const queue = Array.from({ length: 170 }, (_, i) => i);
+    let active = 0;
+    const result = await runContinuousTwoPassWindow({
+      maxConcurrentItems: 80, maxItems: 160, groupRefills: true,
+      claimPrimary: async limit => {
+        expect(active + limit).toBeLessThanOrEqual(80);
+        limits.push(limit);
+        return queue.splice(0, limit);
+      },
+      claimRetry: async () => { throw new Error("não há vagas para retentativas"); },
+      process: async id => {
+        active++;
+        seen.push(id);
+        await Promise.resolve();
+        active--;
+      }
+    });
+    expect(result.peakClaimed).toBe(80);
+    expect(result.claimed).toBe(160);
+    expect(limits).toEqual([80, ...Array(10).fill(8)]);
+    expect(seen).toEqual(Array.from({ length: 160 }, (_, i) => i));
+  });
+
+  it("aguarda as reservas em andamento e propaga a falha de reposição", async () => {
+    const completed: number[] = [];
+    let calls = 0;
+    const result = runContinuousClaimedItems({
+      maxConcurrentItems: 4, maxItems: 20, groupRefills: true,
+      claim: async limit => {
+        calls++;
+        if (calls === 1) return [1, 2, 3, 4];
+        expect(limit).toBe(3);
+        throw new Error("falha na segunda reserva");
+      },
+      process: async id => {
+        if (id === 4) await new Promise(resolve => setTimeout(resolve, 10));
+        completed.push(id);
+      }
+    });
+    await expect(result).rejects.toThrow("falha na segunda reserva");
+    expect(calls).toBe(2);
+    expect(completed).toEqual([1, 2, 3, 4]);
+  });
+
   it("reocupa cada vaga individualmente sem esperar uma consulta lenta", async () => {
     let releaseSlow!: () => void;
     const slow = new Promise<void>((resolve) => { releaseSlow = resolve; });

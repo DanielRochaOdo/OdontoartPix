@@ -1,3 +1,4 @@
+import { SYNC_INSTALLMENTS_SQL, SYNC_PLAN_TOTALS_SQL } from "@/lib/worker-financial-snapshot";
 import { tryRefreshGroupedWorkerBatch } from "@/lib/worker-finalization-totals";
 import { configureWorkerFinalizationJit } from "@/lib/worker-finalization-jit";
 import { recalculateBatch } from "@/lib/batch-totals";
@@ -392,9 +393,9 @@ async function persistSuccess(input: {
     profiler ? profiler.measure(stage, action) : action();
 
   const persist = async (client: PoolClient) => {
-    const owned = await timedQuery("lock", () => clientQuery<{ id: string }>(
+    const owned = await timedQuery("lock", () => clientQuery<{ target_installment_id: string | null }>(
       client,
-      `select id
+      `select target_installment_id
          from campaign_batch_members
         where id = $1
           and processing_owner = $2::uuid
@@ -431,85 +432,40 @@ async function persistSuccess(input: {
       ));
     }
 
-    await timedQuery("historyDelete", () => clientQuery(client, `delete from member_installments where campaign_batch_member_id = $1`, [claimed.id]));
+    const installments = analysis.installments.map((installment) => ({
+      cod_usuario: installment.userCode ?? null,
+      cod_parcela: installment.installmentCode,
+      due_date_text: installment.dueDate ?? null,
+      installment_type: installment.installmentType ?? null,
+      boleto_code: installment.boletoCode ?? null,
+      pix_code: installment.pixCode ?? null,
+      card_payment_link: installment.cardPaymentLink ?? null,
+      situation: installment.situation ?? null,
+      payment_description: installment.paymentDescription ?? null,
+      configured_payment_description: installment.configuredPaymentDescription ?? null,
+      payment_date_text: installment.paymentDate ?? null,
+      paid_amount_cents: installment.paidAmountCents,
+      base_amount_cents: installment.baseAmountCents,
+      fine_amount_cents: installment.fineAmountCents,
+      interest_amount_cents: installment.interestAmountCents,
+      additional_amount_cents: installment.additionalAmountCents,
+      discount_amount_cents: installment.discountAmountCents,
+      final_amount_cents: installment.finalAmountCents,
+      plan_type: installment.planType,
+      observation: installment.observation ?? null
+    }));
+    await timedQuery("historySync", () => clientQuery(client, SYNC_INSTALLMENTS_SQL, [
+      claimed.id, JSON.stringify(installments), owned.rows[0]!.target_installment_id
+    ]));
 
-    if (analysis.installments.length > 0) {
-      const rows = analysis.installments.map((installment) => ({
-        cod_usuario: installment.userCode ?? null,
-        cod_parcela: installment.installmentCode,
-        due_date_text: installment.dueDate ?? null,
-        installment_type: installment.installmentType ?? null,
-        boleto_code: installment.boletoCode ?? null,
-        pix_code: installment.pixCode ?? null,
-        card_payment_link: installment.cardPaymentLink ?? null,
-        situation: installment.situation ?? null,
-        payment_description: installment.paymentDescription ?? null,
-        configured_payment_description: installment.configuredPaymentDescription ?? null,
-        payment_date_text: installment.paymentDate ?? null,
-        paid_amount_cents: installment.paidAmountCents,
-        base_amount_cents: installment.baseAmountCents,
-        fine_amount_cents: installment.fineAmountCents,
-        interest_amount_cents: installment.interestAmountCents,
-        additional_amount_cents: installment.additionalAmountCents,
-        discount_amount_cents: installment.discountAmountCents,
-        final_amount_cents: installment.finalAmountCents,
-        plan_type: installment.planType,
-        observation: installment.observation ?? null
-      }));
-
-      await timedQuery("historyInsert", () => clientQuery(
-        client,
-        `insert into member_installments(
-           campaign_batch_member_id, cod_usuario, cod_parcela, due_date_text,
-           installment_type, boleto_code, pix_code, card_payment_link, situation,
-           payment_description, configured_payment_description, payment_date_text, paid_amount_cents,
-           base_amount_cents, fine_amount_cents, interest_amount_cents,
-           additional_amount_cents, discount_amount_cents, final_amount_cents,
-           plan_type, observation, updated_at
-         )
-         select $1::uuid, row.cod_usuario, row.cod_parcela, row.due_date_text,
-                row.installment_type, row.boleto_code, row.pix_code,
-                row.card_payment_link, row.situation, row.payment_description,
-                row.configured_payment_description, row.payment_date_text, row.paid_amount_cents, row.base_amount_cents,
-                row.fine_amount_cents, row.interest_amount_cents,
-                row.additional_amount_cents, row.discount_amount_cents,
-                row.final_amount_cents, row.plan_type, row.observation, now()
-           from jsonb_to_recordset($2::jsonb) as row(
-             cod_usuario text, cod_parcela text, due_date_text text,
-             installment_type text, boleto_code text, pix_code text,
-             card_payment_link text, situation text, payment_description text,
-             configured_payment_description text, payment_date_text text, paid_amount_cents bigint, base_amount_cents bigint,
-             fine_amount_cents bigint, interest_amount_cents bigint,
-             additional_amount_cents bigint, discount_amount_cents bigint,
-             final_amount_cents bigint, plan_type text, observation text
-           )`,
-        [claimed.id, JSON.stringify(rows)]
-      ));
-    }
-
-    await timedQuery("planDelete", () => clientQuery(client, `delete from member_plan_totals where campaign_batch_member_id = $1`, [claimed.id]));
-
-    if (analysis.totalsByPlan.length > 0) {
-      const rows = analysis.totalsByPlan.map((total) => ({
-        plan_type: total.planType,
-        installments_count: total.installmentsCount,
-        total_amount_cents: total.totalAmountCents
-      }));
-
-      await timedQuery("planInsert", () => clientQuery(
-        client,
-        `insert into member_plan_totals(
-           campaign_batch_member_id, plan_type, installments_count,
-           total_amount_cents, updated_at
-         )
-         select $1::uuid, row.plan_type, row.installments_count,
-                row.total_amount_cents, now()
-           from jsonb_to_recordset($2::jsonb) as row(
-             plan_type text, installments_count integer, total_amount_cents bigint
-           )`,
-        [claimed.id, JSON.stringify(rows)]
-      ));
-    }
+    const plans = analysis.totalsByPlan.map((total) => ({
+      plan_type: total.planType,
+      installments_count: total.installmentsCount,
+      total_amount_cents: total.totalAmountCents
+    }));
+    await timedQuery("planSync", () => clientQuery(client, SYNC_PLAN_TOTALS_SQL, [
+      claimed.id, JSON.stringify(plans)
+    ]));
 
     await timedQuery("financialUpdateWithTriggers", () => clientQuery(
       client,
@@ -746,81 +702,46 @@ async function releaseAndFinalizeJob(
       client,
       `select
          count(*) filter (
-           where (payment_status is null or payment_status not in ('paid','agreed','excluded'))
-             and not exists (
-               select 1
-                 from member_target_installments canonical
-                where canonical.id = campaign_batch_members.target_installment_ref_id
-                  and canonical.payment_status in ('paid', 'agreed', 'excluded')
-             )
-             and (
-               $4::uuid is null
-               or exists (
-                 select 1
-                   from filtered_error_reprocess_items replay_item
-                  where replay_item.request_id = $4::uuid
-                    and replay_item.member_link_id = campaign_batch_members.id
-                    and replay_item.status in ('queued','processing')
-               )
-             )
-             and processing_attempts < max_attempts
+           where processing_attempts < max_attempts
              and (
                (processing_status in ('pending','queued','aguardando') and (next_check_at is null or next_check_at <= now()))
                or (processing_status = 'retrying' and (next_retry_at is null or next_retry_at <= now()))
                or ($2::boolean and processing_status = 'error' and error_reprocess_requested_at is not null)
              )
          )::int as immediate_count,
-         count(*) filter (
-           where processing_status = 'processing'
-             and (payment_status is null or payment_status not in ('paid','agreed','excluded'))
-             and not exists (
-               select 1
-                 from member_target_installments canonical
-                where canonical.id = campaign_batch_members.target_installment_ref_id
-                  and canonical.payment_status in ('paid', 'agreed', 'excluded')
-             )
-             and (
-               $4::uuid is null
-               or exists (
-                 select 1
-                   from filtered_error_reprocess_items replay_item
-                  where replay_item.request_id = $4::uuid
-                    and replay_item.member_link_id = campaign_batch_members.id
-                    and replay_item.status in ('queued','processing')
-               )
-             )
-         )::int as processing_count,
-         min(next_retry_at) filter (
-           where processing_status = 'retrying'
-             and (payment_status is null or payment_status not in ('paid','agreed','excluded'))
-             and not exists (
-               select 1
-                 from member_target_installments canonical
-                where canonical.id = campaign_batch_members.target_installment_ref_id
-                  and canonical.payment_status in ('paid', 'agreed', 'excluded')
-             )
-             and (
-               $4::uuid is null
-               or exists (
-                 select 1
-                   from filtered_error_reprocess_items replay_item
-                  where replay_item.request_id = $4::uuid
-                    and replay_item.member_link_id = campaign_batch_members.id
-                    and replay_item.status in ('queued','processing')
-               )
-             )
-         )::text as next_retry_at
-       from campaign_batch_members
-      where batch_id = $1
-        and ($3::uuid is null or campaign_batch_members.id = $3::uuid)
-        and deleted_at is null`,
+         count(*) filter (where processing_status = 'processing')::int as processing_count,
+         min(next_retry_at) filter (where processing_status = 'retrying')::text as next_retry_at
+       from campaign_batch_members cbm
+      where cbm.batch_id = $1
+        and ($3::uuid is null or cbm.id = $3::uuid)
+        and cbm.deleted_at is null
+        and cbm.processing_status in ('pending','queued','aguardando','retrying','processing','error')
+        and (cbm.payment_status is null or cbm.payment_status not in ('paid','agreed','excluded'))
+        and (
+          $4::uuid is null
+          or exists (
+            select 1
+              from filtered_error_reprocess_items replay_item
+             where replay_item.request_id = $4::uuid
+               and replay_item.member_link_id = cbm.id
+               and replay_item.status in ('queued','processing')
+          )
+        )
+        and not exists (
+          select 1
+            from member_target_installments canonical
+           where canonical.id = cbm.target_installment_ref_id
+             and canonical.payment_status in ('paid', 'agreed', 'excluded')
+        )`,
       [job.batch_id, job.include_errors, targetMemberLinkId, filteredErrorRequestId]
     );
 
     const row = queue.rows[0];
-    const immediate = Number(row?.immediate_count ?? 0);
-    const processing = Number(row?.processing_count ?? 0);
-    const nextRetryAt = row?.next_retry_at ?? null;
+    if (!row || !Number.isSafeInteger(row.immediate_count) || !Number.isSafeInteger(row.processing_count)
+      || row.immediate_count < 0 || row.processing_count < 0 || row.next_retry_at === undefined) {
+      throw new Error(`WORKER_QUEUE_TOTALS_INVALID job=${job.id} batch=${job.batch_id}`);
+    }
+    const { immediate_count: immediate, processing_count: processing, next_retry_at: nextRetryAt } = row;
     const completed = immediate === 0 && processing === 0 && !nextRetryAt;
 
     await clientQuery(
@@ -1211,10 +1132,10 @@ export async function runLocalWorkerOnce(options?: {
         const canClaim = () => performance.now() - cycleStartedAt < budgetMs;
 
         if (slidingWindowV2Enabled) {
-          // V2: ate 80 vagas individuais, com uma reserva inicial em bloco.
-          // Uma vaga concluida busca uma fatura imediatamente; retentativas
-          // so comecam apos TODAS as reservas da primeira passagem terminarem.
+          // Refill free slots together only for grouped general synchronization.
+          // Retries keep individual refills after the first pass drains.
           const windowResult = await runContinuousTwoPassWindow({
+            groupRefills: groupedPersistenceEnabled,
             maxItems: effectiveClaimLimit * 2,
             maxConcurrentItems: effectiveConcurrency,
             canClaim,

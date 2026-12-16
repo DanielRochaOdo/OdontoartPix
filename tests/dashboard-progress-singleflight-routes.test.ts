@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextResponse } from "next/server";
 import { GET as globalGET } from "@/app/api/processing/active/route";
 import { GET as dashboardGET } from "@/app/api/dashboard/general-sync/unpaid-progress/route";
-import { DASHBOARD_UNIQUE_UNPAID_PROGRESS_SQL as SQL } from "@/lib/dashboard-unique-unpaid-progress";
+import {
+  DASHBOARD_GLOBAL_UNPAID_PROGRESS_SQL as GLOBAL_SQL,
+  DASHBOARD_UNIQUE_UNPAID_PROGRESS_SQL as SQL
+} from "@/lib/dashboard-unique-unpaid-progress";
 
 const mocks = vi.hoisted(() => ({ db: vi.fn(), auth: vi.fn() }));
 vi.mock("@/lib/db/pool", () => ({ dbQuery: mocks.db }));
@@ -18,7 +21,7 @@ const current = {
   success_count: 60, error_count: 0
 };
 function financialCalls() {
-  return mocks.db.mock.calls.filter(([sql]) => sql === SQL);
+  return mocks.db.mock.calls.filter(([sql]) => sql === SQL || sql === GLOBAL_SQL);
 }
 function deferred() {
   let resolve!: (v: { rows: typeof counters[] }) => void;
@@ -28,7 +31,7 @@ function deferred() {
 }
 function setup(sqlRead: (...args: unknown[]) => unknown, active = true) {
   mocks.db.mockImplementation(async (sql: string, params: unknown) => {
-    if (sql === SQL) return sqlRead(params);
+    if (sql === SQL || sql === GLOBAL_SQL) return sqlRead(params);
     if (sql.includes("from processing_jobs")) return { rows: [] };
     if (sql.includes("from general_sync_runs")) return { rows: active ? [current] : [] };
     throw new Error("unexpected query");
@@ -50,7 +53,7 @@ describe("051-A.2 real endpoint handlers with controlled database", () => {
     // Both auth calls have started; yield to finish dashboard admission.
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(mocks.auth).toHaveBeenCalledTimes(2);
-    expect(financialCalls()).toHaveLength(1);
+    expect(financialCalls()).toEqual([[GLOBAL_SQL, [runId, [], []]]]);
     gate.resolve({ rows: [counters] });
     const [g, d] = await Promise.all([global, dashboard]);
     expect((await g.json()).data).toMatchObject({ uniqueUnpaidProgress: counters, totalItems: 100, processedItems: 60 });
@@ -70,6 +73,8 @@ describe("051-A.2 real endpoint handlers with controlled database", () => {
     await vi.waitFor(() => expect(financialCalls()).toHaveLength(1));
     const d = await dashboardGET(request("&batchId=" + batch));
     expect((await d.json()).data).toEqual({ total: 2, processed: 1 });
+    expect(financialCalls()[0]).toEqual([GLOBAL_SQL, [runId, [], []]]);
+    expect(financialCalls()[1]).toEqual([SQL, [runId, [], [batch]]]);
     expect(financialCalls()).toHaveLength(2);
     gate.resolve({ rows: [counters] });
     expect((await (await global).json()).data.uniqueUnpaidProgress).toEqual(counters);
@@ -90,6 +95,15 @@ describe("051-A.2 real endpoint handlers with controlled database", () => {
     setup(() => ({ rows: [counters] }));
     expect((await (await dashboardGET(request())).json()).data).toEqual(counters);
     expect(financialCalls()).toHaveLength(2);
+  });
+
+  it("reports missing or inconsistent aggregates rather than showing a zero counter", async () => {
+    setup(() => ({ rows: [] }));
+    expect((await dashboardGET(request())).status).toBe(500);
+    setup(() => ({ rows: [counters, counters] }));
+    expect((await dashboardGET(request())).status).toBe(500);
+    setup(() => ({ rows: [{ processed: 10, total: 2 }] }));
+    expect((await (await globalGET()).json()).data.uniqueUnpaidProgress).toBeNull();
   });
 
   it("rejects unauthorized requests and invalid filters before querying", async () => {

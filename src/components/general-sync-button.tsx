@@ -7,9 +7,8 @@ import { emitMetricsSync } from "@/lib/metrics-sync";
 import { formatDateTime } from "@/lib/date-time";
 import type { GeneralSyncPreview, GeneralSyncRunDetail } from "@/lib/general-sync";
 import {
-  getActiveGeneralSyncRunSnapshot,
-  getGeneralSyncRunSnapshot,
-  subscribeProcessingRealtime
+  observeGeneralSyncRun,
+  observeUniqueUnpaidProgress
 } from "@/lib/processing-realtime";
 import { normalizeProcessingProgress } from "@/lib/processing-progress";
 import { ManualDashboardIcon, type ManualDashboardIconName } from "@/components/manual-dashboard-icon";
@@ -221,8 +220,9 @@ export function GeneralSyncButton({
   const appliedFilterQuery = useMemo(() => {
     const fromUrl = new URLSearchParams(appliedSearchQuery);
     const filters = new URLSearchParams();
-    for (const id of fromUrl.getAll("campaignId")) filters.append("campaignId", id);
-    for (const id of fromUrl.getAll("batchId")) filters.append("batchId", id);
+    for (const name of ["campaignId", "batchId"]) {
+      for (const id of fromUrl.getAll(name).sort()) filters.append(name, id);
+    }
     return filters.toString();
   }, [appliedSearchQuery]);
   const [open, setOpen] = useState(false);
@@ -250,139 +250,29 @@ export function GeneralSyncButton({
 
   const runId = run?.id ?? null;
   const shouldObserveRun = Boolean(run?.canCancel || run?.canResume);
-  const shouldDiscoverActiveRun = !run || (!run.canCancel && !run.canResume);
+  const observedRunId = shouldObserveRun ? runId : null;
+  const paused = run?.status === "paused";
+  const changingRun = starting || pausing || cancelling || resuming;
+  const [runError, setRunError] = useState<string | null>(null);
+  const [progressError, setProgressError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!shouldDiscoverActiveRun) return;
-
-    let active = true;
-    let loading = false;
-    async function discover() {
-      if (loading || document.visibilityState !== "visible") return;
-      loading = true;
-      try {
-        const snapshot = await getActiveGeneralSyncRunSnapshot();
-        if (!active) return;
-        setRun(snapshot);
-      } catch {
-        // Realtime transitorio nao remove o estado atual.
-      } finally {
-        loading = false;
-      }
-    }
-
-    const stopRealtime = subscribeProcessingRealtime(() => void discover());
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible") void discover();
-    };
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    void discover();
-
-    return () => {
-      active = false;
-      stopRealtime();
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-    };
-  }, [shouldDiscoverActiveRun]);
+    if (changingRun) return;
+    return observeGeneralSyncRun(observedRunId, (snapshot, failure) => {
+      setRunError(failure);
+      if (!failure) setRun(snapshot);
+    });
+  }, [observedRunId, changingRun]);
 
   useEffect(() => {
-    if (!runId || !shouldObserveRun) return;
-
-    let active = true;
-    let loading = false;
-    async function refresh() {
-      if (loading || document.visibilityState !== "visible") return;
-      loading = true;
-      try {
-        const snapshot = await getGeneralSyncRunSnapshot(runId);
-        if (!active) return;
-        if (!snapshot) {
-          setRun(null);
-          return;
-        }
-        setRun(snapshot);
-        setError(null);
-      } catch (refreshError) {
-        if (!active) return;
-        setError(
-          refreshError instanceof Error
-            ? refreshError.message
-            : "Falha de comunicacao ao atualizar a sincronizacao geral."
-        );
-      } finally {
-        loading = false;
-      }
-    }
-
-    // O SSE continua sendo o caminho principal. O polling e apenas uma
-    // protecao contra notificacoes perdidas, sem alterar o worker ou sua configuracao.
-    const stopRealtime = subscribeProcessingRealtime(() => void refresh());
-    const fallbackTimer = window.setInterval(() => void refresh(), 10_000);
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible") void refresh();
-    };
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    void refresh();
-
-    return () => {
-      active = false;
-      stopRealtime();
-      window.clearInterval(fallbackTimer);
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-    };
-  }, [runId, shouldObserveRun]);
-
-  // Only the dashboard Registros counter uses unique unpaid installments.
-  // Dashboard URL filters are already applied; draft selections are ignored.
-  useEffect(() => {
-    if (!runId || !shouldObserveRun || processingCardCollapsed) return;
-
-    let active = true;
-    let loading = false;
-    async function refreshUniqueUnpaid() {
-      if (loading || document.visibilityState !== "visible") return;
-      loading = true;
-      try {
-        const params = new URLSearchParams(appliedFilterQuery);
-        params.set("runId", runId!);
-        const response = await fetch(
-          `/api/dashboard/general-sync/unpaid-progress?${params.toString()}`,
-          { headers: { Accept: "application/json" }, cache: "no-store" }
-        );
-        const payload = (await response.json().catch(() => null)) as ApiSuccess<{
-          processed: number; total: number;
-        }> | null;
-        if (!response.ok || !payload?.success || !payload.data) {
-          throw new Error(payload?.error?.message ?? "Falha ao atualizar parcelas únicas.");
-        }
-        if (active) {
-          setUniqueUnpaid({
-            runId: runId!, filterKey: appliedFilterQuery,
-            processed: payload.data.processed, total: payload.data.total
-          });
-        }
-      } catch {
-        // A query do card falhou: nao substituir pelos contadores de vinculos.
-      } finally {
-        loading = false;
-      }
-    }
-
-    const stopRealtime = subscribeProcessingRealtime(() => void refreshUniqueUnpaid());
-    const fallbackTimer = window.setInterval(() => void refreshUniqueUnpaid(), 10_000);
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "visible") void refreshUniqueUnpaid();
-    };
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    void refreshUniqueUnpaid();
-
-    return () => {
-      active = false;
-      stopRealtime();
-      window.clearInterval(fallbackTimer);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-    };
-  }, [runId, shouldObserveRun, processingCardCollapsed, appliedFilterQuery]);
+    setUniqueUnpaid(null);
+    setProgressError(null);
+    if (!observedRunId || processingCardCollapsed) return;
+    return observeUniqueUnpaidProgress(observedRunId, appliedFilterQuery, paused, (counts, failure) => {
+      setProgressError(failure);
+      setUniqueUnpaid(counts && { runId: observedRunId, filterKey: appliedFilterQuery, ...counts });
+    });
+  }, [observedRunId, processingCardCollapsed, appliedFilterQuery, paused]);
 
   async function loadPreview() {
     if (loadingPreview || starting) return;
@@ -645,7 +535,8 @@ export function GeneralSyncButton({
         <SyncIcon spinning={loadingPreview || starting} />
       </button>
 
-      {activeRun && run && processingSlot && !processingCardCollapsed ? createPortal((
+      {runError ? <span role="alert" className="text-sm text-red-600 dark:text-red-300">{runError}</span> : null}
+      {!runError && activeRun && run && processingSlot && !processingCardCollapsed ? createPortal((
         <section className="processing-active-card mt-5 w-full rounded-2xl border border-slate-200 bg-white p-5 shadow-sm ring-1 ring-emerald-100 transition duration-300 hover:border-emerald-300 hover:shadow-lg hover:shadow-emerald-100/60 dark:border-[#22324a] dark:bg-[#0d1728] dark:ring-emerald-950 dark:hover:border-emerald-700 dark:hover:shadow-emerald-950/40">
           <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
             <div>
@@ -733,13 +624,14 @@ export function GeneralSyncButton({
               <ProcessingIcon type="records" tone="sky" />
               <div>
                 <p className="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Registros</p>
+                {progressError ? <p role="alert" className="text-xs text-red-600 dark:text-red-300">{progressError}</p> : null}
                 <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-50">{currentUniqueUnpaid ? <><AnimatedNumber value={currentUniqueUnpaid.processed} /> / <AnimatedNumber value={currentUniqueUnpaid.total} /></> : "— / —"}</p>
                 <p className="text-xs text-slate-500 dark:text-slate-400">{currentUniqueUnpaid ? <AnimatedNumber value={runProgress} formatter={formatPercent} /> : "—"} processados</p>
               </div>
             </div>
           </div>
 
-          <div className="processing-progress-track mt-4 h-3 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800" role="progressbar" aria-label="Progresso global" aria-valuemin={0} aria-valuemax={100} aria-valuenow={runProgress}>
+          <div className="processing-progress-track mt-4 h-3 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800" role="progressbar" aria-label="Progresso global" aria-valuemin={0} aria-valuemax={100} aria-valuenow={currentUniqueUnpaid ? runProgress : undefined}>
             <div className={`processing-progress-fill h-full rounded-full bg-emerald-600 transition-[width] duration-700 ease-out ${runProgress >= 100 ? "bg-emerald-500" : ""}`} style={{ width: `${runProgress}%` }} />
           </div>
 
@@ -924,7 +816,7 @@ export function GeneralSyncButton({
               </>
             ) : null}
 
-            {run ? (
+            {runError ? <p role="alert" className="mt-4 text-sm text-red-600">{runError}</p> : run ? (
               <>
                 <div className="mt-5 rounded-2xl border border-slate-200 bg-slate-50/80 p-4">
                   <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
@@ -1042,7 +934,7 @@ export function GeneralSyncButton({
               >
                 Fechar
               </button>
-              {run ? (
+              {runError ? null : run ? (
                 run.status === "paused" ? (
                   <>
                     <button

@@ -1,0 +1,2 @@
+# The worker profile has an exact, audited systemd checksum on every platform.
+deploy/production/odontopix-worker-aggressive.conf text eol=lf

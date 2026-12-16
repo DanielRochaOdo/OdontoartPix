@@ -57,6 +57,17 @@ export async function recordSuccessfulGeneralSyncTarget(
   );
 }
 
+/** The original run scope is authoritative even after financial promotion. */
+export function checkedGeneralSyncLinks(runParameter: number, batchParameter: number) {
+  return `select eligible.member_link_id, checked.source_batch_id, checked.checked_at
+            from general_sync_run_eligible_links eligible
+            join general_sync_run_installments checked
+              on checked.run_id = eligible.run_id
+             and checked.target_installment_ref_id = eligible.target_installment_ref_id
+           where eligible.run_id = $${runParameter}::uuid
+             and eligible.batch_id = $${batchParameter}::uuid`;
+}
+
 /**
  * Financial values are already distributed by canonical triggers.
  * Marks operational links as served and refreshes their batch summary in
@@ -69,32 +80,16 @@ export async function reuseSuccessfulGeneralSyncTargets(
 ): Promise<number> {
   if (!input.runId) return 0;
 
-  const countResult = await clientQuery<{ reused_count: number }>(
-    client,
-    `select count(*)::int as reused_count
-       from general_sync_run_eligible_links eligible
-       join campaign_batch_members cbm
-         on cbm.id = eligible.member_link_id
-       join general_sync_run_installments checked
-         on checked.target_installment_ref_id = eligible.target_installment_ref_id
-        and checked.run_id = eligible.run_id
-      where eligible.run_id = $1::uuid
-        and eligible.batch_id = $2::uuid
-        and cbm.deleted_at is null
-        and cbm.processing_status <> 'processing'
-        and checked.source_batch_id <> cbm.batch_id`,
-    [input.runId, input.batchId]
-  );
-
   // Prevent legacy BEFORE triggers from interpreting an old lot snapshot
   // as a new financial result. Do not write any financial fields.
   const previousSync = await clientQuery<{ value: string | null }>(
     client, "select current_setting('odontoart.canonical_sync', true) as value"
   );
   await clientQuery(client, "select set_config('odontoart.canonical_sync', 'on', true)");
-  const updated = await clientQuery(
+  const updated = await clientQuery<{ updated_count: number; reused_count: number }>(
     client,
-    `update campaign_batch_members cbm
+    `with served as (
+       update campaign_batch_members cbm
           set processing_status = 'completed',
               processing_attempts = 0,
               stale_reclaim_count = 0,
@@ -107,15 +102,15 @@ export async function reuseSuccessfulGeneralSyncTargets(
               processing_error_code = null,
               last_error = null,
               updated_at = now()
-         from general_sync_run_eligible_links eligible
-         join general_sync_run_installments checked
-           on checked.run_id = eligible.run_id
-          and checked.target_installment_ref_id = eligible.target_installment_ref_id
-        where cbm.id = eligible.member_link_id
-          and eligible.run_id = $1::uuid
-          and eligible.batch_id = $2::uuid
+         from (${checkedGeneralSyncLinks(1, 2)}) checked
+        where cbm.id = checked.member_link_id
           and cbm.deleted_at is null
-          and cbm.processing_status <> 'processing'`,
+          and cbm.processing_status <> 'processing'
+       returning checked.source_batch_id <> cbm.batch_id as from_other_batch
+     )
+     select count(*)::int as updated_count,
+            count(*) filter (where from_other_batch)::int as reused_count
+       from served`,
     [input.runId, input.batchId]
   );
   await clientQuery(client, "select set_config('odontoart.canonical_sync', $1, true)",
@@ -123,7 +118,7 @@ export async function reuseSuccessfulGeneralSyncTargets(
 
   // Same-batch recovery has reused_count = 0 but can still change links.
   // Recalculate once per affected batch, never once per reused installment.
-  if ((updated.rowCount ?? 0) > 0) await recalculateBatch(input.batchId, client);
-
-  return Number(countResult.rows[0]?.reused_count ?? 0);
+  const counts = updated.rows[0]!;
+  if (counts.updated_count > 0) await recalculateBatch(input.batchId, client);
+  return counts.reused_count;
 }

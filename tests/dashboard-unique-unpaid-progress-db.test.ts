@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Pool, type PoolClient } from "pg";
 import { describe, expect, it } from "vitest";
-import { DASHBOARD_UNIQUE_UNPAID_PROGRESS_SQL } from "@/lib/dashboard-unique-unpaid-progress";
+import { DASHBOARD_GLOBAL_UNPAID_PROGRESS_SQL, DASHBOARD_UNIQUE_UNPAID_PROGRESS_SQL } from "@/lib/dashboard-unique-unpaid-progress";
 
 const ORIGINAL_SQL = readFileSync(new URL("./fixtures/dashboard-unique-unpaid-progress-original.sql", import.meta.url), "utf8").trimEnd();
 
@@ -90,10 +90,46 @@ async function readCounters(
     [runId, campaignIds, batchIds]
   );
   expect(result.rows).toEqual(original.rows);
+  const global = await client.query(DASHBOARD_GLOBAL_UNPAID_PROGRESS_SQL, [runId, [], []]);
+  const reference = campaignIds.length || batchIds.length
+    ? await client.query(ORIGINAL_SQL, [runId, [], []])
+    : original;
+  expect(global.rows).toEqual(reference.rows);
   return result.rows[0]!;
 }
 
 describeDb("Dashboard: parcelas unpaid unicas nos filtros (PostgreSQL rollback)", () => {
+  it("preserva a contagem após VACUUM e reflete exclusões antes do próximo VACUUM", async () => {
+    // VACUUM requires its own transaction. Keep the entire fixture session-local.
+    const p = pool();
+    const client = await p.connect();
+    const runId = randomUUID();
+    try {
+      await client.query(`
+        create temp table campaigns as select gen_random_uuid() id, null::timestamp deleted_at;
+        create temp table campaign_batches as
+          select gen_random_uuid() id, id campaign_id, deleted_at from pg_temp.campaigns;
+        create temp table member_target_installments as
+          select gen_random_uuid() id, 'unpaid'::text payment_status;
+        create temp table campaign_batch_members as
+          select b.id batch_id, t.id target_installment_ref_id, b.deleted_at
+            from pg_temp.campaign_batches b cross join pg_temp.member_target_installments t;
+      `);
+      await client.query(`create temp table general_sync_run_installments as
+        select $1::uuid run_id, target_installment_ref_id from pg_temp.campaign_batch_members`, [runId]);
+      await client.query("vacuum analyze pg_temp.campaign_batch_members");
+      expect(await readCounters(client, runId)).toEqual({ total: 1, processed: 1 });
+      await client.query("begin");
+      await client.query("update pg_temp.campaign_batch_members set deleted_at = now()");
+      expect(await readCounters(client, runId)).toEqual({ total: 0, processed: 0 });
+      await client.query("rollback");
+      expect(await readCounters(client, runId)).toEqual({ total: 1, processed: 1 });
+    } finally {
+      client.release(true);
+      await p.end();
+    }
+  });
+
   it("inclui uma parcela compartilhada em cada lote selecionado, mas apenas uma vez na uniao", async () => {
     await inRollback(async (client) => {
       const campaignA = await createCampaign(client, "Filters A");

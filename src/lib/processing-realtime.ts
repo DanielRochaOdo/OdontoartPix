@@ -1,6 +1,7 @@
 "use client";
 
 import type { GeneralSyncRunDetail } from "@/lib/general-sync";
+import { listenMetricsSync } from "@/lib/metrics-sync";
 
 export type ProcessingActiveSnapshot = {
   active: boolean;
@@ -62,7 +63,7 @@ export type FilteredErrorReplaySnapshot = {
 type ApiEnvelope<T> = {
   success?: boolean;
   data?: T;
-  error?: { message?: string };
+  error?: { code?: string; message?: string };
 };
 
 type ProcessingRealtimeListener = () => void;
@@ -71,20 +72,22 @@ const processingRealtimeListeners = new Set<ProcessingRealtimeListener>();
 let processingRealtimeSource: EventSource | null = null;
 let processingRealtimeHandler: (() => void) | null = null;
 
-async function fetchSnapshot<T>(url: string): Promise<T | null> {
+async function fetchSnapshot<T>(url: string, signal?: AbortSignal): Promise<T | null> {
   const response = await fetch(url, {
     method: "GET",
     headers: { Accept: "application/json" },
     cache: "no-store",
-    credentials: "same-origin"
+    credentials: "same-origin",
+    signal
   });
 
   const payload = (await response.json().catch(() => null)) as ApiEnvelope<T> | null;
-  if (response.status === 404) return null;
+  if (response.status === 404 && payload?.error?.code === "NOT_FOUND") return null;
   if (!response.ok || !payload?.success) {
-    throw new Error(payload?.error?.message ?? "Nao foi possivel atualizar o processamento.");
+    throw new Error(payload?.error?.message ?? `Resposta inválida ao atualizar o processamento (HTTP ${response.status}).`);
   }
-  return payload.data ?? null;
+  if (payload.data === undefined) throw new Error("Resposta de processamento sem dados.");
+  return payload.data;
 }
 
 function dispatchProcessingRealtimeChange() {
@@ -136,26 +139,6 @@ export function getProcessingActiveSnapshot(): Promise<ProcessingActiveSnapshot 
   return fetchSnapshot<ProcessingActiveSnapshot>("/api/processing/active");
 }
 
-export function getActiveGeneralSyncRunSnapshot(): Promise<GeneralSyncRunDetail | null> {
-  return fetchSnapshot<GeneralSyncRunDetail>("/api/dashboard/general-sync/active");
-}
-
-export function getGeneralSyncRunSnapshot(runId: string | null): Promise<GeneralSyncRunDetail | null> {
-  if (!runId) return Promise.resolve(null);
-  return fetchSnapshot<GeneralSyncRunDetail>(
-    `/api/dashboard/general-sync/${encodeURIComponent(runId)}`
-  );
-}
-
-export function getDashboardErrorReplaySnapshot(
-  runId: string | null
-): Promise<DashboardErrorReplaySnapshot | null> {
-  if (!runId) return Promise.resolve(null);
-  return fetchSnapshot<DashboardErrorReplaySnapshot>(
-    `/api/dashboard/general-sync/${encodeURIComponent(runId)}/error-reprocess-status`
-  );
-}
-
 export function getFilteredErrorReplaySnapshot(
   requestId: string | null
 ): Promise<FilteredErrorReplaySnapshot | null> {
@@ -179,4 +162,149 @@ export function subscribeProcessingRealtime(onChange: () => void) {
       closeProcessingRealtimeSource();
     }
   };
+}
+
+type ProgressListener<T> = (snapshot: T | null, error: string | null) => void;
+type UnpaidProgress = NonNullable<ProcessingActiveSnapshot["uniqueUnpaidProgress"]>;
+const MIN_REFRESH_MS = 1_000;
+const RECHECK_MS = 10_000;
+
+// Only the progress UI batches events. Other SSE consumers keep their own timing.
+// One request at a time per URL and tab. A change during a read always queues
+// another read, even if it is the last notification of the run.
+function watchProgress<T>(options: {
+  metrics?: boolean;
+  recheck?: (snapshot: T | null) => boolean;
+} = {}) {
+  function start(url: string) {
+    const listeners = new Set<ProgressListener<T>>();
+    let request: AbortController | null = null;
+    let timer: number | undefined;
+    let nextStart = 0;
+    let changed = false;
+
+    function refresh() {
+      if (changed || document.visibilityState !== "visible") return;
+      changed = true;
+      if (request) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(read, Math.max(0, nextStart - Date.now()));
+    }
+
+    async function read() {
+      if (!listeners.size || document.visibilityState !== "visible") return;
+      changed = false;
+      nextStart = Date.now() + MIN_REFRESH_MS;
+      const controller = new AbortController();
+      request = controller;
+      let snapshot: T | null = null;
+      let error: string | null = null;
+      try {
+        snapshot = await fetchSnapshot<T>(url, controller.signal);
+      } catch (cause) {
+        error = cause instanceof Error ? cause.message : "Falha ao consultar o processamento.";
+      }
+      if (controller.signal.aborted) return;
+      request = null;
+      if (changed) {
+        changed = false;
+        refresh();
+      } else if (error || options.recheck?.(snapshot)) {
+        timer = window.setTimeout(refresh, RECHECK_MS);
+      }
+      for (const listener of listeners) listener(snapshot, error);
+    }
+
+    function stopReading() {
+      window.clearTimeout(timer);
+      request?.abort();
+      request = null;
+      changed = false;
+    }
+
+    function onVisibility() {
+      stopReading();
+      nextStart = 0;
+      refresh();
+    }
+
+    const stopRealtime = subscribeProcessingRealtime(refresh);
+    const stopMetrics = options.metrics ? listenMetricsSync(refresh) : null;
+    document.addEventListener("visibilitychange", onVisibility);
+    return {
+      listeners,
+      refresh,
+      stop() {
+        stopReading();
+        stopRealtime();
+        stopMetrics?.();
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
+    };
+  }
+
+  const scopes = new Map<string, ReturnType<typeof start>>();
+  return (url: string, listener: ProgressListener<T>) => {
+    const scope = scopes.get(url) ?? start(url);
+    scopes.set(url, scope);
+    scope.listeners.add(listener);
+    scope.refresh();
+    return () => {
+      if (!scope.listeners.delete(listener)) return;
+      if (!scope.listeners.size) {
+        scope.stop();
+        scopes.delete(url);
+      }
+    };
+  };
+}
+
+const watchActive = watchProgress<ProcessingActiveSnapshot>({
+  metrics: true, recheck: snapshot => Boolean(snapshot?.generalSync)
+});
+const watchRun = watchProgress<GeneralSyncRunDetail>({ recheck: snapshot => Boolean(snapshot) });
+const watchReplay = watchProgress<DashboardErrorReplaySnapshot>();
+const watchUnpaid = watchProgress<UnpaidProgress>({ recheck: () => true });
+
+function validCounts(counts: UnpaidProgress | null | undefined): counts is UnpaidProgress {
+  return Boolean(counts && Number.isSafeInteger(counts.total) && Number.isSafeInteger(counts.processed)
+    && counts.processed >= 0 && counts.processed <= counts.total);
+}
+
+export function observeProcessingActive(listener: ProgressListener<ProcessingActiveSnapshot>) {
+  return watchActive("/api/processing/active", (snapshot, error) => {
+    if (typeof snapshot?.active !== "boolean") return listener(null, error ?? "Processamento ativo indisponível.");
+    if (snapshot.generalSync && !validCounts(snapshot.uniqueUnpaidProgress)) {
+      return listener({ ...snapshot, uniqueUnpaidProgress: null }, null);
+    }
+    listener(snapshot, null);
+  });
+}
+
+export function observeGeneralSyncRun(runId: string | null, listener: ProgressListener<GeneralSyncRunDetail>) {
+  return watchRun(`/api/dashboard/general-sync/${runId ? encodeURIComponent(runId) : "active"}`, listener);
+}
+
+export function observeDashboardErrorReplay(runId: string, listener: ProgressListener<DashboardErrorReplaySnapshot>) {
+  return watchReplay(`/api/dashboard/general-sync/${encodeURIComponent(runId)}/error-reprocess-status`, listener);
+}
+
+export function observeUniqueUnpaidProgress(
+  runId: string, appliedFilters: string, paused: boolean, listener: ProgressListener<UnpaidProgress>
+) {
+  const unavailable = "Não foi possível atualizar as parcelas únicas.";
+  // /processing/active excludes paused runs and only covers the unfiltered scope.
+  if (!paused && !appliedFilters) {
+    return observeProcessingActive((snapshot, error) => {
+      if (snapshot?.generalSync?.id !== runId) return listener(null, error);
+      const counts = snapshot.uniqueUnpaidProgress;
+      listener(counts ?? null, counts ? null : unavailable);
+    });
+  }
+  const params = new URLSearchParams(appliedFilters);
+  params.set("runId", runId);
+  return watchUnpaid(`/api/dashboard/general-sync/unpaid-progress?${params}`, (counts, error) => {
+    if (!validCounts(counts)) return listener(null, error ?? unavailable);
+    listener(counts, null);
+  });
 }

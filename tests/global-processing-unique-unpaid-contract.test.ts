@@ -4,6 +4,16 @@ import { describe, expect, it } from "vitest";
 const read = (path: string) => readFileSync(path, "utf8");
 
 describe("indicador global da sincronizacao: parcelas unpaid unicas", () => {
+  it("mantém o progresso para todos e restringe apenas a consulta de reprocessamento aos perfis da API", () => {
+    const shell = read("src/components/app-shell.tsx");
+    const ui = read("src/components/global-processing-indicator.tsx");
+    const replay = read("src/app/api/dashboard/general-sync/[runId]/error-reprocess-status/route.ts");
+    expect(replay).toContain('requireApiUser(["administrador", "operador"])');
+    expect(shell).toContain('<GlobalProcessingIndicator canViewReplay={profile.role === "administrador" || profile.role === "operador"} />');
+    expect(ui).toContain("useEffect(() => observeProcessingActive(");
+    expect(ui).toContain("if (!canViewReplay || !open || !generalSyncId) return;");
+  });
+
   it("fornece contadores canonicos para o card, sem sobrescrever jobs operacionais", () => {
     const route = read("src/app/api/processing/active/route.ts");
     expect(route).toContain("getDashboardUniqueUnpaidProgress({");
