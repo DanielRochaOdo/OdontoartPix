@@ -37,29 +37,65 @@ type ActiveGeneralSyncRow = {
   error_count: number;
 };
 
+// These two reads are global for every authorized caller. Share each query
+// only while it runs. A later request can see a new run even if the previous
+// financial count has not finished yet.
+function sharePendingRead<T>(read: () => Promise<T>) {
+  let pending: Promise<T> | undefined;
+  return () => {
+    pending ??= read().finally(() => { pending = undefined; });
+    return pending;
+  };
+}
+
+const readActiveJobs = sharePendingRead(() =>
+  dbQuery<ActiveJobRow>(
+    `select id,
+            campaign_id,
+            batch_id,
+            status,
+            processing_origin,
+            processing_scope,
+            processing_priority,
+            total_items,
+            processed_items,
+            success_items,
+            error_items,
+            include_errors
+       from processing_jobs
+      where status in ('queued', 'running', 'deferred')
+      order by processing_priority desc, created_at asc`
+  )
+);
+
+const readActiveRun = sharePendingRead(() =>
+  dbQuery<ActiveGeneralSyncRow>(
+    `select id,
+            status,
+            trigger_source,
+            sync_mode,
+            current_batch_name,
+            last_heartbeat_at,
+            campaign_count,
+            batch_count,
+            record_count,
+            processed_count,
+            success_count,
+            error_count
+       from general_sync_runs
+      where status in ('queued', 'running', 'cancelling')
+      order by created_at desc
+      limit 1`
+  )
+);
+
 export async function GET() {
   const auth = await requireApiUser(["administrador", "operador", "visualizador"]);
   if (!auth.ok) return auth.response;
 
   let jobs: ActiveJobRow[];
   try {
-    const result = await dbQuery<ActiveJobRow>(
-      `select id,
-              campaign_id,
-              batch_id,
-              status,
-              processing_origin,
-              processing_scope,
-              processing_priority,
-              total_items,
-              processed_items,
-              success_items,
-              error_items,
-              include_errors
-         from processing_jobs
-        where status in ('queued', 'running', 'deferred')
-        order by processing_priority desc, created_at asc`
-    );
+    const result = await readActiveJobs();
     jobs = result.rows;
   } catch (error) {
     console.error("[ACTIVE_PROCESSING_JOBS_QUERY_FAILED]", {
@@ -73,24 +109,7 @@ export async function GET() {
 
   let activeRun: ActiveGeneralSyncRow | null;
   try {
-    const result = await dbQuery<ActiveGeneralSyncRow>(
-      `select id,
-              status,
-              trigger_source,
-              sync_mode,
-              current_batch_name,
-              last_heartbeat_at,
-              campaign_count,
-              batch_count,
-              record_count,
-              processed_count,
-              success_count,
-              error_count
-         from general_sync_runs
-        where status in ('queued', 'running', 'cancelling')
-        order by created_at desc
-        limit 1`
-    );
+    const result = await readActiveRun();
     activeRun = result.rows[0] ?? null;
   } catch (error) {
     console.error("[ACTIVE_GENERAL_SYNC_QUERY_FAILED]", {

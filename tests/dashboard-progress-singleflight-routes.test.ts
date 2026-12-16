@@ -44,6 +44,46 @@ describe("051-A.2 real endpoint handlers with controlled database", () => {
     mocks.auth.mockResolvedValue({ ok: true, user: { id: "authorized" } });
   });
 
+  it("shares only pending job, run and financial queries across authorized requests", async () => {
+    setup(() => ({ rows: [counters] }));
+    const responses = await Promise.all(Array.from({ length: 20 }, () => globalGET()));
+    expect(mocks.auth).toHaveBeenCalledTimes(20);
+    expect(mocks.db).toHaveBeenCalledTimes(3);
+    expect(financialCalls()).toHaveLength(1);
+    for (const response of responses) {
+      expect((await response.json()).data).toMatchObject({
+        generalSync: { id: runId }, uniqueUnpaidProgress: counters
+      });
+    }
+    await globalGET();
+    expect(mocks.db).toHaveBeenCalledTimes(6);
+  });
+
+  it("rechecks the active run while a previous financial count is still pending", async () => {
+    const gate = deferred();
+    setup(() => gate.promise);
+    const first = globalGET();
+    await vi.waitFor(() => expect(financialCalls()).toHaveLength(1));
+    setup(() => { throw new Error("unexpected financial query"); }, false);
+    const next = await globalGET();
+    expect((await next.json()).data).toMatchObject({ generalSync: null, uniqueUnpaidProgress: null });
+    gate.resolve({ rows: [counters] });
+    expect((await (await first).json()).data.generalSync.id).toBe(runId);
+    expect(mocks.db).toHaveBeenCalledTimes(5);
+  });
+
+  it.each(["processing_jobs", "general_sync_runs"])("clears a failed shared read of %s", async table => {
+    mocks.db.mockImplementation(async (sql: string) => {
+      if (sql.includes(`from ${table}`)) throw new Error("controlled read failure");
+      return { rows: [] };
+    });
+    const responses = await Promise.all([globalGET(), globalGET()]);
+    expect(responses.map(response => response.status)).toEqual([500, 500]);
+    expect(mocks.db.mock.calls.filter(([sql]) => sql.includes(`from ${table}`))).toHaveLength(1);
+    setup(() => ({ rows: [counters] }));
+    expect((await (await globalGET()).json()).data.uniqueUnpaidProgress).toEqual(counters);
+  });
+
   it("authenticates both routes and shares an overlapping unfiltered read", async () => {
     const gate = deferred();
     setup(() => gate.promise);

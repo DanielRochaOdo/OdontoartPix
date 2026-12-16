@@ -31,10 +31,20 @@ export const DASHBOARD_UNIQUE_UNPAID_PROGRESS_SQL = `with selected_targets as ma
         where canonical.payment_status = 'unpaid'
      ), checked_run as materialized (select target_installment_ref_id from general_sync_run_installments where run_id=$1::uuid) select count(*)::int as total,count(checked.target_installment_ref_id)::int as processed from unpaid_targets u left join checked_run checked on checked.target_installment_ref_id=u.id`;
 
-// Global indicator: start at the unique canonical row, not at every link.
-// A semi-join preserves one row per target. Test batch membership against the
-// small live batch set without probing the changing link heap once per batch.
-const CHANGING_LINKS_PROGRESS_SQL = `
+const LIVE_BATCH_SQL = `link.batch_id in (
+  select b.id from campaign_batches b join campaigns c on c.id = b.campaign_id
+   where b.deleted_at is null and c.deleted_at is null
+)`;
+
+// Both predicates accept exactly the same live links. During heavy writes,
+// keep the whole eligibility test under IS TRUE. A separate deleted_at IS NULL
+// would let PostgreSQL use the partial index even when its visibility estimate
+// is stale, requiring a heap lookup for almost every entry.
+function changingLinksProgressSQL(mode: "adaptive" | "scan") {
+  const eligible = mode === "scan"
+    ? `(link.deleted_at is null and ${LIVE_BATCH_SQL}) is true`
+    : `link.deleted_at is null and (${LIVE_BATCH_SQL}) is true`;
+  return `
   with checked_run as materialized (
     select target_installment_ref_id
       from general_sync_run_installments where run_id = $1::uuid
@@ -45,34 +55,39 @@ const CHANGING_LINKS_PROGRESS_SQL = `
    where canonical.payment_status = 'unpaid'
      and exists (
        select 1 from campaign_batch_members link
-        where link.target_installment_ref_id = canonical.id and link.deleted_at is null
-          and (link.batch_id in (
-            select b.id from campaign_batches b join campaigns c on c.id = b.campaign_id
-             where b.deleted_at is null and c.deleted_at is null
-          )) is true
+        where link.target_installment_ref_id = canonical.id and ${eligible}
      )`;
+}
 
-// The covering index is inexpensive when VACUUM has marked all pages visible.
-// During writes, looking up visibility in the heap per link can cost much more
-// than scanning the table once. Catalog estimates only choose the access path.
-// Both branches count live data in the same snapshot, with empty filter arrays.
+// After VACUUM keep the covering index. Otherwise estimate the cost of
+// scattered changes as one affected page per change times rows per page.
+// Once those heap lookups would exceed a full pass, avoid the partial index.
+// Statistics only select a plan. All counts come from the same live snapshot.
 export const DASHBOARD_GLOBAL_UNPAID_PROGRESS_SQL = `
   with link_stats as materialized (
-    select relpages > 0 and relallvisible = relpages
-       and current_setting('track_counts') = 'on'
-       and pg_stat_get_dead_tuples(oid) = 0
-       and pg_stat_get_ins_since_vacuum(oid) = 0
-       and pg_stat_get_xact_tuples_inserted(oid) = 0
-       and pg_stat_get_xact_tuples_updated(oid) = 0
-       and pg_stat_get_xact_tuples_deleted(oid) = 0 as all_visible
-      from pg_catalog.pg_class
-     where oid = 'campaign_batch_members'::regclass
+    select case
+      when relpages <= 0 or reltuples <= 0 or current_setting('track_counts') <> 'on' then 'scan'
+      when relallvisible = relpages and local_changes = 0
+       and pg_stat_get_dead_tuples(oid) = 0 and pg_stat_get_ins_since_vacuum(oid) = 0 then 'indexed'
+      when (pg_stat_get_mod_since_analyze(oid) + local_changes)
+           * (reltuples::float8 / relpages) >= relpages then 'scan'
+      else 'adaptive'
+    end as mode
+    from (
+      select oid, relpages, relallvisible, reltuples,
+             pg_stat_get_xact_tuples_inserted(oid) + pg_stat_get_xact_tuples_updated(oid)
+             + pg_stat_get_xact_tuples_deleted(oid) as local_changes
+        from pg_catalog.pg_class where oid = 'campaign_batch_members'::regclass
+    ) links
   )
   select * from (${DASHBOARD_UNIQUE_UNPAID_PROGRESS_SQL}) indexed_links
-   where (select all_visible from link_stats)
+   where (select mode from link_stats) = 'indexed'
   union all
-  select * from (${CHANGING_LINKS_PROGRESS_SQL}) changing_links
-   where not (select all_visible from link_stats)`;
+  select * from (${changingLinksProgressSQL("adaptive")}) adaptive_links
+   where (select mode from link_stats) = 'adaptive'
+  union all
+  select * from (${changingLinksProgressSQL("scan")}) changing_links
+   where (select mode from link_stats) = 'scan'`;
 
 export async function getDashboardUniqueUnpaidProgress(input: {
   runId: string;

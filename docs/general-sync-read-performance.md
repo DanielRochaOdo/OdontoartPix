@@ -136,6 +136,85 @@ filtro de campanha. Foram testados repetição, retorno HTTP 503 e interrupção
 worker após confirmação parcial. As quatro execuções terminaram com 138 sucessos,
 276 reaproveitamentos e sem divergências nos nove lotes e 390 vínculos.
 
+### Picos de progresso com gravações entre duas análises
+
+Na coleta da versão `45b0313` entre 15h29min13s e 15h39min56s, o progresso
+global respondeu por 29,3% dos acessos a blocos da aplicação. Na última janela
+de 124 segundos, a participação chegou a 52,5%. Em 19 chamadas consecutivas,
+a média foi de 260.139 acessos por chamada. A coleta mostrou variação na
+visibilidade de `campaign_batch_members`, sem registrar o plano desse instante.
+
+O laboratório reproduziu um pico semelhante no PostgreSQL 17.12. A cópia
+sintética tinha 98.762 parcelas, 306.762 vínculos e 61 lotes. A tabela de
+vínculos usou `fillfactor=33` apenas na cópia para ocupar 24.834 páginas,
+próximo das 23.305 observadas no servidor. Uma segunda conexão atualizou
+`last_checked_at` por ordem de UUID. Após 1.000 alterações e um `ANALYZE`,
+o catálogo indicava 23.856 páginas totalmente visíveis. Outras 39.000
+alterações confirmadas reduziram esse valor para 4.449 no mapa de visibilidade.
+O catálogo ainda indicava 23.856. Nesse cenário, o plano anterior acessou
+o índice parcial e precisou buscar 251.978 linhas na tabela.
+
+A consulta global agora escolhe entre três caminhos em uma única instrução.
+
+- Com visibilidade completa e sem sinais de gravação, mantém o caminho
+  indexado usado após `VACUUM`.
+- Com poucas modificações, preserva a escolha do PostgreSQL entre consultar
+  o índice e percorrer a tabela.
+- Para alterações dispersas, estima uma página afetada por modificação
+  desde o último `ANALYZE`, incluindo as mudanças da própria transação.
+  Multiplica esse valor pela média de linhas por página. Quando a estimativa
+  de buscas alcança o número de páginas da tabela, agrupa os testes de
+  vínculo ativo e lote válido sob `IS TRUE`. Isso evita que o índice parcial
+  de vínculos ativos seja escolhido com base na estimativa antiga. Esse
+  caminho também atende tabelas sem estimativas utilizáveis.
+
+A distribuição das gravações e o atraso das estatísticas podem alterar a
+escolha. Em todos os caminhos, a consulta conta as parcelas e as conferências
+da execução diretamente nas tabelas, com a mesma visão transacional.
+Os filtros de campanha e lote mantêm a consulta anterior.
+
+| Cenário local | Acessos por consulta em `45b0313` | Acessos na revisão |
+|---|---:|---:|
+| Após `VACUUM ANALYZE` | 3.882 | 3.882 |
+| 100 alterações | 5.121 | 5.121 |
+| 1.000 alterações e `ANALYZE` | 15.808 | 15.808 |
+| 40.000 alterações, antes de novo `ANALYZE` | 255.690 | 26.704 |
+| Após novo `ANALYZE` | 26.704 | 26.704 |
+| Após novo `VACUUM` | 3.882 | 3.882 |
+| 30.000 alterações abertas na própria transação | 223.694 | 26.704 |
+
+Medianas de cinco medições após aquecimento em ordem alternada com
+`EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)`. Os sete cenários retornaram
+21.600 de 58.201, iguais à consulta independente. Cada plano executou apenas
+um caminho de leitura dos vínculos. No pico, a mediana de tempo da primeira
+rodada foi de 1.401 ms para 1.415 ms. Na repetição com nove medições por
+versão, foi de 1.049 ms para 323 ms. Juntando as 14 medições por versão, a
+mediana caiu de 1.107 ms para 366 ms e as leituras fora do cache do
+PostgreSQL passaram de 68.686 para 10.640 por chamada. O tempo variou entre
+rodadas. É preciso medir novamente a duração de ciclos completos no servidor.
+
+Na rota `/api/processing/active`, cada pedido passa pela autenticação.
+As leituras globais de tarefas e da execução ativa são compartilhadas
+separadamente enquanto cada consulta está em andamento no mesmo processo.
+Uma conclusão ou falha libera a próxima consulta. A contagem financeira
+continua separada por execução e filtros. A frequência de atualização da
+tela foi mantida.
+
+No teste HTTP local com o aplicativo compilado e três perfis de acesso, 20
+pedidos concorrentes geraram duas consultas de tarefas, duas de execução
+ativa e uma de progresso, além das consultas de autenticação. Os 20 pedidos
+retornaram 21.600 de 58.201. Um pedido simultâneo sem sessão recebeu HTTP
+401. O pedido autorizado seguinte refez as três leituras. O compartilhamento
+depende da sobreposição efetiva das consultas.
+
+Em outro teste, a confirmação de um pagamento por uma segunda conexão
+preservou a contagem na transação de leitura já aberta. A leitura seguinte
+retornou 21.599 de 58.200. Ao reverter o pagamento, os dois indicadores
+voltaram aos valores iniciais. O teste de navegador com três telas, incluindo
+uma filtrada, conferiu painel, API e banco antes, durante e após a execução.
+Os cenários de repetição, HTTP 503 e interrupção do worker terminaram sem
+divergências nos nove lotes e 390 vínculos sintéticos.
+
 ## Conferência após uma implantação autorizada
 
 1. Comparar execuções normais com volume, proporção de reaproveitamento e telas
