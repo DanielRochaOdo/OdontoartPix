@@ -25,6 +25,14 @@ gera backup PostgreSQL pg_dump -Fc, valida o indice do backup, executa
 migrations e preflight em container temporario da NOVA imagem e revalida
 se uma onda automatica iniciou durante o preparo.
 
+A migration 051 e aplicada automaticamente com o administrador do container
+PostgreSQL depois do backup, pois cria um trigger em tabela administrativa.
+Ela usa uma transacao com locks de migracao/worker, exige schema 50 completo
+e ausencia de sincronizacoes/jobs pendentes. Se ja estiver aplicada, e ignorada.
+Uma imagem anterior com inventario exato 1–50 e aceita no schema 51 por essa
+mudanca ser aditiva; o preflight completo continua obrigatorio na imagem nova.
+Demais transicoes de schema mantem as verificacoes existentes.
+
 Somente na etapa final cria a trava de manutencao
 /run/odontopix-worker-maintenance, para o watchdog nao religar o worker
 durante a troca. Para o timer, espera ate o worker atual terminar,

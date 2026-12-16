@@ -60,15 +60,28 @@ com o administrador do banco. O usuário de runtime pode não ter esse privilég
 Ela concede apenas leitura das novas tabelas à role `odontoart_pix_app`; a
 captura usa a função de trigger com privilégio do proprietário da migration.
 
-1. Atualizar o checkout de produção para o commit aprovado.
-2. Seguir o procedimento de backup e janela sem processamento do
-   [deploy seguro](../deploy/production/README-worker-continuity.md).
-3. Aplicar as migrations como proprietário/administrador, com o runner
-   `npm run db:migrate`, usando conexão administrativa protegida. Não alterar
-   permanentemente a credencial de runtime para uma conta administrativa.
-4. Executar o deploy seguro usual. O runner de runtime reconhecerá a 051 como
-   aplicada; o preflight, build e health check devem passar antes da troca.
-5. Conferir as duas novas telas, os filtros e o início informado do histórico.
+No terminal Bash do servidor, sem sincronização ou jobs pendentes:
+
+```bash
+sudo bash -e <<'DEPLOY'
+git -C /opt/odontopix/app switch main
+git -C /opt/odontopix/app pull --ff-only origin main
+bash /opt/odontopix/app/deploy/production/docker-safe-deploy.sh
+DEPLOY
+```
+
+O script constrói a imagem, cria e confere o backup e aplica somente a 051 com
+o administrador do contêiner PostgreSQL. A mesma transação adquire os locks de
+migração e worker, recusa trabalho pendente e confere os saldos iniciais.
+Depois executa o migrador normal e o preflight na imagem nova, troca somente o
+app e verifica sua saúde. Uma 051 já registrada não é reaplicada.
+
+Não é necessário aplicar a 051 antes desse comando, nem fornecer a senha
+administrativa à aplicação. A imagem 50 continua compatível com as tabelas
+adicionais da 051, permitindo repetir o deploy após uma falha de publicação.
+Essa exceção aceita somente o inventário exato 1–50 da imagem anterior com
+schema 51; outras diferenças continuam bloqueadas. A imagem nova sempre passa
+pelo preflight completo. Confira as duas telas e o início informado do histórico.
 
 A migration é transacional, com limite de espera por lock de 5 segundos e de
 execução de 120 segundos. Se houver disputa por lock, a transação é revertida;

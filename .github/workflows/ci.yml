@@ -52,6 +52,7 @@ jobs:
           bash -n deploy/systemd/install-app.sh
           bash -n deploy/systemd/install-worker.sh
           bash -n deploy/production/docker-safe-deploy.sh
+          bash -n scripts/051-maintenance-sql.sh
           bash -n deploy/production/install-worker-watchdog.sh
           bash -n deploy/production/install-worker-wakeup.sh
 
