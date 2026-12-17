@@ -1,5 +1,6 @@
 import { dbQuery } from "@/lib/db/pool";
-import { getProgressSingleFlight } from "@/lib/dashboard-progress-singleflight";
+import { withTransaction } from "@/lib/db/transaction";
+import { getProgressSingleFlight, type ProgressScope, type UniqueUnpaidProgress } from "@/lib/dashboard-progress-singleflight";
 
 /**
  * Dashboard-only counter. Resolve the selected campaign/batch scope first,
@@ -59,22 +60,41 @@ function changingLinksProgressSQL(mode: "adaptive" | "scan") {
      )`;
 }
 
-// After VACUUM keep the covering index. Otherwise estimate the cost of
-// scattered changes as one affected page per change times rows per page.
-// Once those heap lookups would exceed a full pass, avoid the partial index.
+// VACUUM without ANALYZE can restore visibility while the change count stays
+// high. In that case, compare the table blocks touched per index entry with
+// the cost of a full pass. Probe by canonical UUID to avoid favoring one batch.
+const INDEX_PROBE_SQL = `
+  select (pg_stat_get_xact_blocks_fetched(links.oid) - links.initial_blocks) * links.reltuples::float8
+         < count(*) * links.relpages
+    from (
+      select 1 from campaign_batch_members probe
+       where probe.deleted_at is null and probe.target_installment_ref_id is not null
+       order by probe.target_installment_ref_id
+       limit 128
+    ) sample`;
+
+// Check write volume first. A heap read can prune old row versions, leaving
+// zero dead tuples while relallvisible still reflects the previous VACUUM.
 // Statistics only select a plan. All counts come from the same live snapshot.
 export const DASHBOARD_GLOBAL_UNPAID_PROGRESS_SQL = `
   with link_stats as materialized (
     select case
       when relpages <= 0 or reltuples <= 0 or current_setting('track_counts') <> 'on' then 'scan'
-      when relallvisible = relpages and local_changes = 0
-       and pg_stat_get_dead_tuples(oid) = 0 and pg_stat_get_ins_since_vacuum(oid) = 0 then 'indexed'
       when (pg_stat_get_mod_since_analyze(oid) + local_changes)
-           * (reltuples::float8 / relpages) >= relpages then 'scan'
+           * (reltuples::float8 / relpages) >= relpages then
+        case when looks_visible and local_changes = 0
+              and greatest(pg_stat_get_last_vacuum_time(oid), pg_stat_get_last_autovacuum_time(oid))
+                > greatest(pg_stat_get_last_analyze_time(oid), pg_stat_get_last_autoanalyze_time(oid))
+              and (${INDEX_PROBE_SQL})
+             then 'indexed' else 'scan' end
+      when looks_visible and local_changes = 0 then 'indexed'
       else 'adaptive'
     end as mode
     from (
-      select oid, relpages, relallvisible, reltuples,
+      select oid, relpages, reltuples,
+             relallvisible = relpages and pg_stat_get_dead_tuples(oid) = 0
+               and pg_stat_get_ins_since_vacuum(oid) = 0 as looks_visible,
+             pg_stat_get_xact_blocks_fetched(oid) as initial_blocks,
              pg_stat_get_xact_tuples_inserted(oid) + pg_stat_get_xact_tuples_updated(oid)
              + pg_stat_get_xact_tuples_deleted(oid) as local_changes
         from pg_catalog.pg_class where oid = 'campaign_batch_members'::regclass
@@ -89,17 +109,18 @@ export const DASHBOARD_GLOBAL_UNPAID_PROGRESS_SQL = `
   select * from (${changingLinksProgressSQL("scan")}) changing_links
    where (select mode from link_stats) = 'scan'`;
 
-export async function getDashboardUniqueUnpaidProgress(input: {
-  runId: string;
-  campaignIds: string[];
-  batchIds: string[];
-}): Promise<{ processed: number; total: number }> {
+export async function getDashboardUniqueUnpaidProgress(input: ProgressScope): Promise<UniqueUnpaidProgress> {
   return getProgressSingleFlight().run(input, async (scope) => {
     const filtered = scope.campaignIds.length > 0 || scope.batchIds.length > 0;
-    const result = await dbQuery<{ processed: number; total: number }>(
-      filtered ? DASHBOARD_UNIQUE_UNPAID_PROGRESS_SQL : DASHBOARD_GLOBAL_UNPAID_PROGRESS_SQL,
-      [scope.runId, scope.campaignIds, scope.batchIds]
-    );
+    const params = [scope.runId, scope.campaignIds, scope.batchIds];
+    const result = filtered
+      ? await dbQuery<UniqueUnpaidProgress>(DASHBOARD_UNIQUE_UNPAID_PROGRESS_SQL, params)
+      : await withTransaction(async (client) => {
+          // Planning all three branches can trigger JIT even though only one runs.
+          // Set it before planning and restore the session on commit or rollback.
+          await client.query("SET LOCAL jit = off");
+          return client.query<UniqueUnpaidProgress>(DASHBOARD_GLOBAL_UNPAID_PROGRESS_SQL, params);
+        }, { readOnly: true });
     const counts = result.rows[0];
     if (result.rows.length !== 1 || !counts || !Number.isSafeInteger(counts.processed) || !Number.isSafeInteger(counts.total)
       || counts.processed < 0 || counts.processed > counts.total) {

@@ -1,8 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Pool, type PoolClient } from "pg";
-import { describe, expect, it } from "vitest";
-import { DASHBOARD_GLOBAL_UNPAID_PROGRESS_SQL, DASHBOARD_UNIQUE_UNPAID_PROGRESS_SQL } from "@/lib/dashboard-unique-unpaid-progress";
+import { describe, expect, it, vi } from "vitest";
+import * as dbPool from "@/lib/db/pool";
+import {
+  DASHBOARD_GLOBAL_UNPAID_PROGRESS_SQL,
+  DASHBOARD_UNIQUE_UNPAID_PROGRESS_SQL,
+  getDashboardUniqueUnpaidProgress
+} from "@/lib/dashboard-unique-unpaid-progress";
 
 const ORIGINAL_SQL = readFileSync(new URL("./fixtures/dashboard-unique-unpaid-progress-original.sql", import.meta.url), "utf8").trimEnd();
 
@@ -99,48 +104,136 @@ async function readCounters(
 }
 
 describeDb("Dashboard: parcelas unpaid unicas nos filtros (PostgreSQL rollback)", () => {
-  it("lê os vínculos uma única vez sob muitas alterações, mesmo com o catálogo indicando páginas visíveis", async () => {
+  it("desliga o JIT apenas na leitura global e restaura a mesma sessão após sucesso e erro", async () => {
+    const p = pool();
+    const spy = vi.spyOn(dbPool, "getDbPool").mockReturnValue(p);
+    const scope = { runId: randomUUID(), campaignIds: [], batchIds: [] };
+    const session = async () => (await p.query(`
+      select pg_backend_pid() as pid, current_setting('jit') as jit,
+             current_setting('transaction_read_only') as read_only
+    `)).rows[0];
+    try {
+      // The only installment is visible exclusively under the intended settings.
+      await p.query(`
+        set jit = on;
+        create temp table campaigns as select gen_random_uuid() id, null::timestamp deleted_at;
+        create temp table campaign_batches as
+          select gen_random_uuid() id, id campaign_id, deleted_at from pg_temp.campaigns;
+        create temp table campaign_batch_members as
+          select id batch_id, gen_random_uuid() target_installment_ref_id, deleted_at from pg_temp.campaign_batches;
+        create temp view member_target_installments as
+          select target_installment_ref_id id, 'unpaid'::text payment_status from pg_temp.campaign_batch_members
+           where current_setting('jit') = 'off' and current_setting('transaction_read_only') = 'on';
+      `);
+      await p.query(`create temp table general_sync_run_installments as
+        select $1::uuid run_id, target_installment_ref_id from pg_temp.campaign_batch_members`, [scope.runId]);
+      const initial = await session();
+      expect(initial).toMatchObject({ jit: "on", read_only: "off" });
+      expect(await getDashboardUniqueUnpaidProgress(scope)).toEqual({ processed: 1, total: 1 });
+      expect(await session()).toEqual(initial);
+      await expect(getDashboardUniqueUnpaidProgress({ ...scope, runId: "invalid" })).rejects.toMatchObject({ code: "22P02" });
+      expect(await session()).toEqual(initial);
+    } finally {
+      spy.mockRestore();
+      await p.end();
+    }
+  });
+
+  it.each(["na transação", "já confirmadas"])("evita buscas repetidas na tabela de vínculos com muitas alterações %s", async state => {
     const p = pool();
     const client = await p.connect();
     const runId = randomUUID();
     try {
       // As in production, the partial index covers both IDs but not deleted_at.
-      // Leave the catalog frozen at VACUUM while the visibility map changes.
+      // Leave room on each page to update the payload without touching the index.
       await client.query(`
         create temp table campaigns as select gen_random_uuid() id, null::timestamp deleted_at;
         create temp table campaign_batches as
           select gen_random_uuid() id, id campaign_id, deleted_at from pg_temp.campaigns;
         create temp table member_target_installments as
-          select gen_random_uuid() id, i, 'unpaid'::text payment_status from generate_series(1, 12000) i;
-        create temp table campaign_batch_members as
+          select gen_random_uuid() id, i, 'unpaid'::text payment_status from generate_series(1, 12288) i;
+        create temp table campaign_batch_members with (fillfactor=50) as
           select b.id batch_id, t.id target_installment_ref_id, b.deleted_at, t.i, repeat('x', 400) payload
             from pg_temp.campaign_batches b cross join pg_temp.member_target_installments t;
         create unique index progress_active_targets on pg_temp.campaign_batch_members(batch_id, target_installment_ref_id)
           where deleted_at is null and target_installment_ref_id is not null;
+        create index progress_target_ref on pg_temp.campaign_batch_members(target_installment_ref_id)
+          where deleted_at is null;
       `);
       await client.query(`create temp table general_sync_run_installments as
         select $1::uuid run_id, target_installment_ref_id from pg_temp.campaign_batch_members where i <= 6000`, [runId]);
+      await client.query("select pg_stat_force_next_flush()");
       await client.query("vacuum analyze pg_temp.campaign_batch_members");
       await client.query("analyze pg_temp.member_target_installments");
-      await client.query("begin");
-      await client.query("update pg_temp.campaign_batch_members set deleted_at = now() where i % 4 = 0");
-      expect(await readCounters(client, runId)).toEqual({ total: 9000, processed: 4500 });
+      async function updateAndPrune() {
+        await client.query("update pg_temp.campaign_batch_members set payload = repeat('y', 400) where i % 4 = 0");
+        await client.query("select pg_stat_force_next_flush()");
+        // A heap read prunes obsolete versions without restoring all-visible bits.
+        await client.query("select sum(length(payload)) from pg_temp.campaign_batch_members");
+        await client.query("select pg_stat_force_next_flush()");
+      }
+      if (state === "na transação") {
+        await client.query("begin");
+        await client.query("update pg_temp.campaign_batch_members set deleted_at = now() where i % 4 = 0");
+        expect(await readCounters(client, runId)).toEqual({ total: 9216, processed: 4500 });
+      } else {
+        await updateAndPrune();
+        const stats = await client.query(`
+          select relallvisible = relpages as catalog_visible,
+                 pg_stat_get_dead_tuples(oid)::int as dead,
+                 pg_stat_get_ins_since_vacuum(oid)::int as inserted,
+                 pg_stat_get_mod_since_analyze(oid)::int as modified
+            from pg_class where oid = 'pg_temp.campaign_batch_members'::regclass
+        `);
+        expect(stats.rows[0]).toEqual({ catalog_visible: true, dead: 0, inserted: 0, modified: 3072 });
+        expect(await readCounters(client, runId)).toEqual({ total: 12288, processed: 6000 });
+      }
 
       type Plan = { "Node Type": string; "Actual Loops": number; "Relation Name"?: string; Plans?: Plan[] };
-      const plan = await client.query(
-        "explain (analyze, timing off, format json) " + DASHBOARD_GLOBAL_UNPAID_PROGRESS_SQL,
-        [runId, [], []]
-      );
       function scans(node: Plan): Plan[] {
         if (!node["Actual Loops"]) return [];
         if (node["Relation Name"] === "campaign_batch_members") return [node];
         return node.Plans?.flatMap(scans) ?? [];
       }
-      expect(scans(plan.rows[0]["QUERY PLAN"][0].Plan)).toMatchObject([
+      async function activeLinkScans() {
+        const plan = await client.query(
+          "explain (analyze, timing off, format json) " + DASHBOARD_GLOBAL_UNPAID_PROGRESS_SQL,
+          [runId, [], []]
+        );
+        return scans(plan.rows[0]["QUERY PLAN"][0].Plan);
+      }
+      expect(await activeLinkScans()).toMatchObject([
         { "Node Type": "Seq Scan", "Actual Loops": 1 }
       ]);
-      await client.query("rollback");
-      expect(await readCounters(client, runId)).toEqual({ total: 12000, processed: 6000 });
+      if (state === "na transação") {
+        await client.query("rollback");
+      } else {
+        // VACUUM alone leaves the modification counter high. Only the first
+        // 128 entries are probed, then the full count uses the selected path.
+        await client.query("vacuum pg_temp.campaign_batch_members");
+        await client.query("select pg_stat_force_next_flush()");
+        const probe = { Alias: "probe", "Node Type": "Index Only Scan", "Actual Rows": 128 };
+        const afterVacuum = await activeLinkScans();
+        expect(afterVacuum).toHaveLength(2);
+        expect(afterVacuum).toEqual(expect.arrayContaining([
+          expect.objectContaining({ ...probe, "Heap Fetches": 0 }),
+          expect.objectContaining({ Alias: "cbm", "Node Type": "Index Only Scan", "Heap Fetches": 0 })
+        ]));
+        expect(await readCounters(client, runId)).toEqual({ total: 12288, processed: 6000 });
+        await updateAndPrune();
+        const afterWrites = await activeLinkScans();
+        expect(afterWrites).toHaveLength(2);
+        expect(afterWrites).toEqual(expect.arrayContaining([
+          expect.objectContaining(probe),
+          expect.objectContaining({ "Node Type": "Seq Scan", "Actual Loops": 1 })
+        ]));
+        expect(await readCounters(client, runId)).toEqual({ total: 12288, processed: 6000 });
+        await client.query("vacuum analyze pg_temp.campaign_batch_members");
+        expect(await activeLinkScans()).toMatchObject([
+          { "Node Type": "Index Only Scan", "Heap Fetches": 0 }
+        ]);
+      }
+      expect(await readCounters(client, runId)).toEqual({ total: 12288, processed: 6000 });
     } finally {
       client.release(true);
       await p.end();

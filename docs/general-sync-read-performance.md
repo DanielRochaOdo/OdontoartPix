@@ -215,6 +215,54 @@ uma filtrada, conferiu painel, API e banco antes, durante e após a execução.
 Os cenários de repetição, HTTP 503 e interrupção do worker terminaram sem
 divergências nos nove lotes e 390 vínculos sintéticos.
 
+### Progresso global após alterações confirmadas em 17/12/2026
+
+No laboratório Linux com PostgreSQL 17.12, uma leitura após 40 mil atualizações
+removeu as versões antigas das linhas. O contador de linhas mortas caiu de
+40 mil para zero. O catálogo ainda indicava 24.834 páginas visíveis, enquanto
+o mapa de visibilidade indicava 4.607. O plano anterior consultou a tabela
+250.043 vezes para conferir a visibilidade das entradas do índice.
+
+A consulta global passou a verificar o volume de alterações antes de confiar
+na visibilidade indicada pelo catálogo. Há um caso em que os sinais divergem.
+Um `VACUUM` mais recente que o último `ANALYZE` pode restaurar a visibilidade
+e manter alto o contador de alterações. Se a tabela aparenta estar limpa,
+a consulta verifica até 128 entradas do índice por UUID de parcela da 023.
+Ela compara os acessos à tabela por entrada com o custo estimado de percorrer
+todas as páginas. A distribuição dessas entradas e o atraso das estatísticas
+podem afetar a escolha. A contagem sempre considera todas as parcelas elegíveis
+na mesma visão transacional. A aplicação continua sem depender de `pg_visibility`.
+
+O ensaio comparou a seleção de plano da versão `36540dd` com a revisão,
+ambas com JIT desativado na consulta. A base sintética tinha 98.762 parcelas,
+306.762 vínculos e 61 lotes. Os acessos incluem blocos em memória e vieram
+de um `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)` por versão em cada cenário.
+As medianas incluem a transação da aplicação. A ordem das chamadas foi
+alternada após dois aquecimentos por versão.
+
+| Cenário local | Pares | Acessos antes → depois | Mediana antes → depois |
+|---|---:|---:|---:|
+| Após `VACUUM ANALYZE` | 10 | 4.339 → 4.339 | 234,0 → 248,5 ms |
+| 40 mil alterações com as versões antigas já removidas | 12 | 254.382 → 26.704 | 973,7 → 246,8 ms |
+| Após `ANALYZE` | 4 | 26.704 → 26.704 | 260,9 → 218,5 ms |
+| Outras 40 mil alterações | 4 | 26.704 → 26.704 | 203,2 → 215,3 ms |
+| Após `VACUUM` isolado | 6 | 4.339 → 4.343 | 257,3 → 250,7 ms |
+| Novas 40 mil alterações após o `VACUUM` isolado | 6 | 255.787 → 26.746 | 824,9 → 237,5 ms |
+| Após novo `VACUUM` seguido de `ANALYZE` | 4 | 4.339 → 4.339 | 244,3 → 241,9 ms |
+| 100 alterações | 8 | 5.571 → 5.571 | 236,7 → 240,3 ms |
+| 1.000 alterações acumuladas | 4 | 16.428 → 16.428 | 248,3 → 251,3 ms |
+
+As nove comparações retornaram 21.600 parcelas conferidas de 58.201 em aberto.
+Nos dois picos a revisão foi mais rápida nos 18 pares. Os outros cenários
+apresentaram variação de tempo nas duas direções.
+
+Em uma comparação separada com o mesmo SQL final, a mediana de dez pares
+caiu de 377,7 para 207,5 ms ao dispensar a compilação de 264 funções.
+O progresso sem filtros usa `SET LOCAL jit = off` em uma transação somente
+de leitura. O teste na mesma conexão confirmou a restauração do JIT após
+sucesso e erro. Os filtros por lote e campanha continuam usando a configuração
+da sessão. Os ganhos dos dois ensaios não se somam.
+
 ## Conferência após uma implantação autorizada
 
 1. Comparar execuções normais com volume, proporção de reaproveitamento e telas

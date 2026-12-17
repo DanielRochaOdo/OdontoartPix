@@ -1,18 +1,31 @@
 import type { PoolClient, QueryResultRow } from "pg";
 import { getDbPool } from "@/lib/db/pool";
 
-export async function withTransaction<T>(operation: (client: PoolClient) => Promise<T>) {
+export async function withTransaction<T>(
+  operation: (client: PoolClient) => Promise<T>,
+  options?: { readOnly: boolean }
+) {
   const client = await getDbPool().connect();
+  let discard = false;
   try {
-    await client.query("begin");
+    await client.query(options?.readOnly ? "begin read only" : "begin");
     const result = await operation(client);
     await client.query("commit");
     return result;
   } catch (error) {
-    await client.query("rollback");
+    try {
+      await client.query("rollback");
+    } catch (rollbackError) {
+      discard = true;
+      throw new AggregateError(
+        [error, rollbackError],
+        `Falha na transação (${String(error)}) e no rollback (${String(rollbackError)}). Conexão descartada.`,
+        { cause: error }
+      );
+    }
     throw error;
   } finally {
-    client.release();
+    client.release(discard);
   }
 }
 
