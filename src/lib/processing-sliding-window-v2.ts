@@ -34,7 +34,7 @@ export async function runContinuousClaimedItems<T>(input: {
   let failure: { cause: unknown } | undefined;
 
   // Only the coordinator reserves work. Never wait to form a group: if a
-  // grouped commit releases multiple slots, refill up to eight in one SELECT.
+  // grouped commit releases multiple slots, refill up to 20 in one SELECT.
   // Each reserved item must settle even if a sibling or the next claim fails.
   function start(item: T) {
     const task = Promise.resolve().then(() => process(item))
@@ -48,7 +48,7 @@ export async function runContinuousClaimedItems<T>(input: {
       if (active.size === maxConcurrentItems) await Promise.race(active);
       if (failure || input.canClaim?.() === false) break;
       const free = maxConcurrentItems - active.size;
-      const limit = claimed === 0 ? free : Math.min(free, input.groupRefills ? 8 : 1);
+      const limit = claimed === 0 ? free : Math.min(free, input.groupRefills ? 20 : 1);
       const count = Math.min(limit, maxItems - claimed);
       const items = await claim(count);
       claimCalls++;

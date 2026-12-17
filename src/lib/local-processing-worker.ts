@@ -1,9 +1,10 @@
 import { SYNC_INSTALLMENTS_SQL, SYNC_PLAN_TOTALS_SQL } from "@/lib/worker-financial-snapshot";
 import { tryRefreshGroupedWorkerBatch } from "@/lib/worker-finalization-totals";
 import { configureWorkerFinalizationJit } from "@/lib/worker-finalization-jit";
+import { preferOrderedClaim, restoreClaimSettings, shouldPreferOrderedClaim, type ClaimPhase } from "@/lib/worker-claim-plan";
 import { recalculateBatch } from "@/lib/batch-totals";
 import type { PoolClient } from "pg";
-import { canUseGroupedPersistence, createGroupedPersistence } from "@/lib/processing-grouped-persistence";
+import { canUseGroupedPersistence, createGroupedPersistence, type ProcessingJobScope } from "@/lib/processing-grouped-persistence";
 import { randomUUID } from "node:crypto";
 import type { MonthlyAnalysis } from "@/lib/analysis";
 import { dbQuery } from "@/lib/db/pool";
@@ -24,11 +25,10 @@ import { runContinuousTwoPassWindow } from "@/lib/processing-sliding-window-v2";
 import { generalSyncUniqueTargetsEnabled, recordSuccessfulGeneralSyncTarget } from "@/lib/general-sync-unique-targets";
 import { PersistenceProfiler, persistenceProfilingEnabled, type PersistenceProfileStage } from "@/lib/processing-persistence-profile";
 
-type LocalJob = {
+type LocalJob = ProcessingJobScope & {
   id: string;
   campaign_id: string;
   batch_id: string;
-  general_sync_run_id: string | null;
   status: string;
   total_items: number;
   processed_items: number;
@@ -36,10 +36,7 @@ type LocalJob = {
   error_items: number;
   include_errors: boolean;
   processing_priority: number;
-  processing_origin: string;
-  processing_scope: string;
-  target_member_link_id: string | null;
-  filtered_error_request_id: string | null;
+  primary_claim_index_ready: boolean;
   stop_requested_at: string | null;
   first_claim?: boolean;
   general_sync_two_wave_pilot_wave: number;
@@ -177,7 +174,7 @@ async function recoverStaleLocalWork(staleHeartbeatMs: number) {
 
 async function claimNextJob(workerId: string, leaseSeconds: number) {
   return withTransaction(async (client) => {
-    const selected = await clientQuery<LocalJob & { started_at: string | null }>(
+    const selected = await clientQuery<{ id: string; started_at: string | null }>(
       client,
       `select id,
               campaign_id,
@@ -214,6 +211,7 @@ async function claimNextJob(workerId: string, leaseSeconds: number) {
     const job = selected.rows[0];
     if (!job) return null;
 
+    // Check the optional 050-A index once per job cycle, never per refill.
     const updated = await clientQuery<LocalJob>(
       client,
       `update processing_jobs
@@ -242,7 +240,13 @@ async function claimNextJob(workerId: string, leaseSeconds: number) {
                   filtered_error_request_id,
                   stop_requested_at::text,
                   general_sync_two_wave_pilot_wave,
-                  general_sync_two_wave_ready`,
+                  general_sync_two_wave_ready,
+                  exists (
+                    select 1 from pg_catalog.pg_index
+                     where indexrelid = to_regclass('public.campaign_batch_members_claim_primary_order_050a_idx')
+                       and indrelid = 'public.campaign_batch_members'::regclass
+                       and indisvalid and indisready and indislive
+                  ) as primary_claim_index_ready`,
       [job.id, workerId, Math.max(leaseSeconds, 30)]
     );
 
@@ -255,7 +259,7 @@ async function claimMembers(
   workerId: string,
   limit: number,
   checkJobActive = false,
-  phase: "all" | "primary" | "retry" = "all"
+  phase: ClaimPhase = "all"
 ) {
   const targetMemberLinkId = String(job.target_member_link_id ?? "").trim() || null;
   const filteredErrorRequestId = String(job.filtered_error_request_id ?? "").trim() || null;
@@ -265,13 +269,21 @@ async function claimMembers(
   const effectiveLimit = targetMemberLinkId ? 1 : limit;
 
   return withTransaction(async (client) => {
+    const settings = shouldPreferOrderedClaim(job, phase, effectiveLimit)
+      ? await preferOrderedClaim(client)
+      : null;
     if (checkJobActive) {
-      // Serializa novo claim com solicitacoes de parada: nao puxar mais itens
-      // apos stop_requested_at, nem de um job que perdeu o ownership.
+      // A sincronização pode estar cancelando antes de o coordenador gravar
+      // stop_requested_at no job. Consulte a execução sem travar a linha pai.
       const activeJob = await clientQuery<{ id: string }>(client,
         `select id from processing_jobs
           where id = $1 and locked_by = $2
             and status = 'running' and stop_requested_at is null
+            and not exists (
+              select 1 from general_sync_runs run
+               where run.id = processing_jobs.general_sync_run_id
+                 and run.status in ('cancelling', 'cancelled')
+            )
           for update`,
         [job.id, workerId]
       );
@@ -332,6 +344,7 @@ async function claimMembers(
     const ids = candidates.rows.map((row) => row.id);
     if (ids.length === 0) return [] as ClaimedMember[];
 
+    if (settings) await restoreClaimSettings(client, settings);
     const claimed = await clientQuery<ClaimedMember>(
       client,
       `update campaign_batch_members
@@ -1146,6 +1159,7 @@ export async function runLocalWorkerOnce(options?: {
           claimedCount = windowResult.claimed;
           console.info("[LOCAL_WORKER_SLIDING_WINDOW_V2_METRICS]", {
             jobId: job.id,
+            primaryClaimIndexReady: job.primary_claim_index_ready,
             ...windowResult,
             maxConcurrentItems: effectiveConcurrency
           });

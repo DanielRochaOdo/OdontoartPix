@@ -27,8 +27,71 @@ describe("Sliding Window V2", () => {
     });
     expect(result.peakClaimed).toBe(80);
     expect(result.claimed).toBe(160);
-    expect(limits).toEqual([80, ...Array(10).fill(8)]);
+    expect(limits).toEqual([80, 20, 20, 20, 20]);
     expect(seen).toEqual(Array.from({ length: 160 }, (_, i) => i));
+  });
+
+  it("repõe as vagas livres sem esperar 20 e respeita o saldo do ciclo", async () => {
+    const limits: number[] = [];
+    const queue = Array.from({ length: 50 }, (_, i) => i);
+    let releaseSlow!: () => void;
+    const slow = new Promise<void>(resolve => { releaseSlow = resolve; });
+    const result = await runContinuousClaimedItems({
+      maxConcurrentItems: 32, maxItems: 47, groupRefills: true,
+      claim: async limit => {
+        limits.push(limit);
+        if (limits.length === 2) releaseSlow();
+        return queue.splice(0, limit);
+      },
+      process: async id => {
+        if (id >= 12 && id < 32) await slow;
+      }
+    });
+    expect(limits).toEqual([32, 12, 3]);
+    expect(result.claimed).toBe(47);
+    expect(result.peakClaimed).toBe(32);
+  });
+
+  it.each([true, false])("mantém reposição individual nas retentativas com groupRefills=%s", async groupRefills => {
+    const primary = [1, 2, 3, 4, 5, 6];
+    const retry = [7, 8, 9, 10, 11, 12];
+    const primaryLimits: number[] = [];
+    const retryLimits: number[] = [];
+    const result = await runContinuousTwoPassWindow({
+      maxConcurrentItems: 4, maxItems: 12, groupRefills,
+      claimPrimary: async limit => {
+        primaryLimits.push(limit);
+        return primary.splice(0, limit);
+      },
+      claimRetry: async limit => {
+        retryLimits.push(limit);
+        return retry.splice(0, limit);
+      },
+      process: async () => {}
+    });
+    expect(primaryLimits).toEqual(groupRefills ? [4, 4] : [4, 1, 1, 1]);
+    expect(retryLimits).toEqual([4, 1, 1]);
+    expect(result.primaryClaimed).toBe(6);
+    expect(result.retryClaimed).toBe(6);
+  });
+
+  it("conclui o grupo já reservado e interrompe as reposições após a parada", async () => {
+    const queue = Array.from({ length: 160 }, (_, i) => i);
+    const completed: number[] = [];
+    let stop = false;
+    const result = await runContinuousTwoPassWindow({
+      maxConcurrentItems: 80, maxItems: 160, groupRefills: true,
+      canClaim: () => !stop,
+      claimPrimary: async limit => {
+        if (queue.length === 80) stop = true;
+        return queue.splice(0, limit);
+      },
+      claimRetry: async () => { throw new Error("retentativa após a parada"); },
+      process: async id => { completed.push(id); }
+    });
+    expect(result.claimCalls).toBe(2);
+    expect(result.claimed).toBe(100);
+    expect(completed).toEqual(Array.from({ length: 100 }, (_, i) => i));
   });
 
   it("aguarda as reservas em andamento e propaga a falha de reposição", async () => {

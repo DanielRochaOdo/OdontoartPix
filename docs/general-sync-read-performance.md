@@ -1,5 +1,85 @@
 # Leituras da sincronização geral
 
+## Reserva da fila na sincronização geral
+
+Na primeira passagem da janela V2 com persistência agrupada, cada reposição
+usa até 20 vagas já livres. O worker não espera o grupo encher. A reserva
+inicial respeita a concorrência configurada. O limite de itens do ciclo
+continua compartilhado com as retentativas, que repõem uma vaga por vez.
+O tamanho dos grupos de gravação continua independente desse limite.
+
+Ao assumir uma tarefa, o worker verifica no catálogo do PostgreSQL se o índice
+`campaign_batch_members_claim_primary_order_050a_idx` pertence à tabela de
+vínculos e está válido e disponível. A métrica `primaryClaimIndexReady`
+informa o resultado dessa verificação. O plano efetivamente usado depende do
+PostgreSQL. A aplicação não cria índices ao iniciar.
+
+Em reservas de mais de um item da fila principal V2, com esse índice e uma
+sincronização geral do dashboard sem alvo individual ou reprocessamento
+filtrado, o worker desestimula a ordenação explícita com `enable_sort=off`.
+Uma ordenação ainda necessária pode ter custo estimado alto e ativar a
+compilação. Por isso, a mesma operação usa `jit=off` localmente. As duas
+opções valem apenas na transação da reserva. O worker restaura os valores
+anteriores antes de atualizar os vínculos. Saídas sem reserva e falhas
+encerram a transação por commit ou rollback. O JIT global permanece intacto.
+
+O controle continua bloqueando a tarefa antes dos vínculos e verificando
+responsável, estado e pedido de parada. Ele também recusa reservas quando
+a consulta já vê a sincronização em `cancelling` ou `cancelled`, mesmo
+antes de o coordenador registrar a parada na tarefa. O worker conclui o
+trabalho já reservado. A consulta não bloqueia a linha da sincronização.
+
+### Verificação local em 17/12/2026
+
+Com PostgreSQL 17.12, esquema 52 e ambos os índices 050-A, a fila passou de
+poucos itens pendentes nas estatísticas para 6.762 vínculos elegíveis.
+O plano anterior coletava e ordenava toda a fila para atender aos limites
+de 8, 20 e 80. O plano ordenado parou depois de encontrar as vagas pedidas.
+As medianas de sete medições alternadas por limite contam apenas os blocos
+compartilhados da seleção. Os identificadores e a ordem coincidiram nas
+56 comparações.
+
+| Vagas | Acessos anteriores | Acessos após a mudança |
+|---:|---:|---:|
+| 1 | 9 | 9 |
+| 8 | 28.097 | 51 |
+| 20 | 28.109 | 123 |
+| 80 | 28.169 | 485 |
+
+Ajustar e restaurar os parâmetros acrescenta duas consultas por reserva
+preenchida nesse caminho. Uma reserva individual não recebe o ajuste.
+Para avaliar o efeito no ciclo, medir separadamente as chamadas e os blocos
+da seleção, o tempo do controle da tarefa e a duração total da rechecagem.
+Os números da tabela não estimam a redução de leituras do banco inteiro.
+
+### Rechecagem agendada com ERP simulado
+
+Quatro cópias da mesma base aquecida executaram a referência `de202c3` e a
+nova versão em ordem A, B, B, A. Cada execução consultou 320 alvos, com 28
+parcelas por resposta, e reaproveitou 640 resultados em três lotes. O perfil
+usou 80 vagas e grupos de gravação de até 15. Os totais abaixo somam as duas
+execuções de cada versão.
+
+| Medição | Referência | Nova versão |
+|---|---:|---:|
+| Chamadas de seleção | 44 | 28 |
+| Blocos no controle da tarefa | 688 | 496 |
+| Blocos na seleção | 23.010 | 4.229 |
+| Blocos na atualização dos vínculos reservados | 42.094 | 43.352 |
+| Blocos nas três consultas da reserva | 65.792 | 48.077 |
+
+As duas consultas de configuração registraram zero acessos a blocos
+compartilhados. A reserva usou 26,9% menos blocos. O tempo médio do processo
+caiu de 27,28 s para 25,78 s. Em uma série anterior com bases diferentes,
+o tempo médio aumentou 7,5%. As consultas de preparação e reaproveitamento
+dos lotes também variaram, embora seu código tenha permanecido igual.
+Não extrapolar o tempo nem a redução total de acessos para produção.
+
+Os históricos, valores por plano, parcelas, vínculos, totais dos lotes e
+saldos diários coincidiram. Em teste separado, o pedido de cancelamento foi
+feito após 20 consultas iniciadas. O worker concluiu os 80 itens reservados
+e deixou os outros 240 intactos.
+
 ## Resultado e limites da medição de 16/12/2026
 
 A versão de referência foi `4d12c57`. A amostra no Linux usou PostgreSQL 17.12,
@@ -55,8 +135,8 @@ Não extrapolar a mediana do laboratório para uma sincronização de produção
   quatro tipos de evento definidos na view da 012. Os 12 eventos mais recentes
   usam o UUID como desempate para horários idênticos.
 - O worker preserva as consultas ao ERP, as regras de paginação, a prioridade
-  e a separação entre primeira passagem e retentativas. Na persistência agrupada
-  reúne até oito vagas já liberadas, sem aguardar a formação de um grupo.
+  e a separação entre primeira passagem e retentativas. Na versão medida em
+  16/12, a persistência agrupada reunia até oito vagas já liberadas.
 - Na transação que detém a reserva, o histórico e os planos são comparados com a
   resposta atual. Linhas ausentes são removidas, novas são inseridas e mudanças
   são gravadas. Linhas preservadas mantêm seu ID e a data de criação. A
