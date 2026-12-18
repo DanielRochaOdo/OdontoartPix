@@ -423,6 +423,44 @@ describeDatabase("processing integration regression", () => {
     }
   });
 
+  it("não reaproveita a consulta de um vínculo que mudou de lote ou de parcela", async () => {
+    const campaignId = await createCampaign();
+    const sourceId = await createBatch(campaignId, "Origem");
+    const batchId = await createBatch(campaignId, "Destino");
+    const otherBatch = await createBatch(campaignId, "Outro");
+    const changed = await createMemberLink({ campaignId, batchId, processingStatus: "completed" });
+    const moved = await createMemberLink({ campaignId, batchId });
+    const runId = await createScheduledRun();
+    const pool = getDbPool();
+    await pool.query(
+      `with eligible as (
+         insert into general_sync_run_eligible_links(run_id, member_link_id, batch_id, target_installment_ref_id)
+         select $1, id, batch_id, target_installment_ref_id from campaign_batch_members where batch_id = $2
+         returning run_id, target_installment_ref_id
+       )
+       insert into general_sync_run_installments(run_id, target_installment_ref_id, source_batch_id)
+       select run_id, target_installment_ref_id, $3 from eligible`, [runId, batchId, sourceId]
+    );
+    await pool.query("update campaign_batch_members set batch_id = $1 where id = $2", [otherBatch, moved.memberLinkId]);
+    await pool.query("update campaign_batch_members set target_installment_id = '54002' where id = $1", [changed.memberLinkId]);
+    vi.stubEnv("GENERAL_SYNC_UNIQUE_TARGETS_ENABLED", "true");
+    try {
+      const result = await enqueueBatchJobWithReuse({
+        campaignId, batchId, requestedBy, scheduledRecheck: true,
+        processingOrigin: "dashboard", generalSyncRunId: runId
+      });
+      expect(result.reusedCount).toBe(0);
+      expect(result.job?.total_items).toBe(1);
+      const { rows } = await pool.query(
+        `select processing_status, last_checked_at from campaign_batch_members where id = any($1::uuid[])`,
+        [[changed.memberLinkId, moved.memberLinkId]]
+      );
+      expect(rows).toEqual(Array(2).fill({ processing_status: "pending", last_checked_at: null }));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("conta somente o vinculo efetivamente atualizado apos aguardar uma reserva concorrente", async () => {
     const campaignId = await createCampaign();
     const sourceId = await createBatch(campaignId, "Origem");

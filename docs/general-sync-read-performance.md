@@ -1,5 +1,66 @@
 # Leituras da sincronização geral
 
+## Gravação dos vínculos e reaproveitamento com a migration 054
+
+Na medição de 18/12/2026, a gravação dos vínculos e o reaproveitamento
+responderam por 53,3% dos acessos a blocos da aplicação no trecho observado.
+Esse percentual inclui trabalho necessário e depende do volume de cada lote.
+
+A propagação da 046 atualiza os vínculos de uma parcela em vários lotes.
+Como a instrução atribui o vencimento, cada vínculo aciona a função
+`bind_campaign_batch_member_target_v1()`. A 054 mantém a gravação quando
+falta preencher o vencimento ou quando o horário da transação é diferente.
+Se ambos já estiverem corretos, o PostgreSQL mantém o bloqueio da parcela
+e a função exige uma linha para a mesma chave de associado e código.
+Os valores financeiros e o horário de consulta continuam nos vínculos.
+
+A fila mantém o índice da 004 por lote, estado e datas de tentativa e consulta.
+A 054 remove `campaign_batch_members_next_check_idx`,
+`campaign_batch_members_claimable_idx` e `campaign_batch_members_local_claim_idx`.
+As consultas de fila do sistema filtram por lote. A ordem de seleção, o
+tratamento de retentativas e os índices opcionais da 050-A permanecem iguais.
+Consultas externas que filtrem apenas por `next_check_at` podem perder
+desempenho com a remoção do índice individual.
+
+O reaproveitamento materializa os resultados confirmados para o lote e a
+execução na própria instrução SQL. O vínculo atual precisa pertencer ao lote
+e apontar para a parcela consultada. A preparação da fila também confere
+a parcela antes de dispensar a reabertura. Assim, trocar a parcela após a
+seleção inicial não transfere o resultado antigo à nova parcela.
+
+### Comparação local com 9674f00
+
+O ensaio usou cópias da mesma base sintética em PostgreSQL 17.12, com
+1.500 parcelas, seis lotes, 9.000 vínculos e 37 linhas de histórico por
+vínculo de origem. A 047, a 048 e os índices 050-A estavam ativos. Foram
+cinco pares por cenário, alternando a ordem das versões e desfazendo cada
+transação depois das conferências. As medianas abaixo usam as diferenças
+de `shared_blks_hit + shared_blks_read` das instruções externas em
+`pg_stat_statements`. As 15 gravações e as duas seleções de fila foram
+medidas nos 15 pares.
+
+| Operação | Blocos antes | Blocos depois | Tempo SQL antes | Tempo SQL depois |
+|---|---:|---:|---:|---:|
+| Gravação de 15 vínculos de origem e propagação | 8.091 | 7.007 | 51,64 ms | 45,76 ms |
+| Reaproveitamento de 0 em 1.500 | 16 | 16 | 0,14 ms | 0,11 ms |
+| Reaproveitamento de 1.200 em 1.500 | 55.464 | 48.185 | 168,18 ms | 150,38 ms |
+| Reaproveitamento de 1.500 em 1.500 | 74.508 | 65.114 | 221,49 ms | 195,98 ms |
+| Seleção de 80 itens iniciais e 20 retentativas | 304 | 304 | 0,41 ms | 0,43 ms |
+
+As atualizações em `member_target_installments` durante as 15 gravações
+caíram de 90 para 15. As versões selecionaram os mesmos IDs na mesma
+ordem. As comparações dos vínculos, parcelas, lotes e projeção de progresso
+coincidiram após normalizar os horários das transações. A auditoria dos
+totais oficiais e auxiliares encontrou zero divergências. Em nove pares
+adicionais sem a 050-A a seleção usou 253 blocos nas duas versões.
+
+O ensaio isola operações do banco. O tempo do ciclo completo inclui chamadas
+ao ERP, esperas e transições entre lotes. Após o deploy, identificar o novo
+SQL por `with checked as materialized` e `served as`. Comparar acessos por
+vínculo atualizado, a ordem das reservas, os tempos por lote e o volume de
+novas parcelas em ciclos com carga semelhante. O identificador anterior
+do SQL de reaproveitamento não cobre a nova consulta.
+
 ## Consulta de progresso global com a migration 053
 
 Na medição de 17/12/2026 no servidor Linux físico, o progresso global foi
@@ -431,6 +492,8 @@ da sessão. Os ganhos dos dois ensaios não se somam.
 3. Normalizar por parcela confirmada e conferir a duração total, o número de
    chamadas do ERP, retentativas, itens em erro e vínculos reaproveitados. Auditar
    os totais oficiais e auxiliares com o worker ocioso antes de qualquer reparo.
-4. Em caso de divergência, preservar a evidência e interromper a promoção. O
-   rollback usa a imagem anterior, sem mudança de schema. Esta entrega não
-   requer migration, alteração de Functions, de índices ou de flags em produção.
+4. Em caso de divergência, preservar a evidência e interromper a promoção.
+   A troca de imagem não desfaz uma migration já confirmada. Para a 054,
+   conferir a função de vínculo e os índices da fila separadamente da versão
+   do aplicativo. O procedimento de implantação está no
+   [guia de continuidade do worker](../deploy/production/README-worker-continuity.md).

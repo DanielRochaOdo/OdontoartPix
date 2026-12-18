@@ -90,13 +90,14 @@ SCHEMA_DECISION="$(bash "${APP}/deploy/production/guard-048-deploy.sh" "${SCHEMA
 MIGRATION_051="${APP}/db/migrations/051_portfolio_daily_balances.sql"
 MIGRATION_052="${APP}/db/migrations/052_portfolio_report_date_parallel.sql"
 MIGRATION_053="${APP}/db/migrations/053_dashboard_progress_links.sql"
-for migration in "${MIGRATION_051}" "${MIGRATION_052}" "${MIGRATION_053}"; do
+MIGRATION_054="${APP}/db/migrations/054_reduce_sync_link_writes.sql"
+for migration in "${MIGRATION_051}" "${MIGRATION_052}" "${MIGRATION_053}" "${MIGRATION_054}"; do
   [ -s "${migration}" ] || { echo "Migration ausente ou vazia: ${migration}" >&2; exit 1; }
 done
 if [ "${SCHEMA_DECISION}" = verify-running-image ]; then
-  # A failed cut may leave compatible migrations 051–053 ahead of the app.
+  # A failed cut may leave compatible migrations 051–054 ahead of the app.
   RUNNING_VERSION=""
-  if [[ "${SCHEMA_VERSION}" == 51 || "${SCHEMA_VERSION}" == 52 || "${SCHEMA_VERSION}" == 53 ]]; then
+  if [[ "${SCHEMA_VERSION}" =~ ^5[1-4]$ ]]; then
     RUNNING_VERSION="$(docker exec odontopix-app-1 node -e '
       const fs = require("node:fs");
       const versions = fs.readdirSync("db/migrations").filter(f => /^\d+_.*\.sql$/.test(f)).map(f => Number(f.split("_")[0])).sort((a,b) => a-b);
@@ -105,7 +106,7 @@ if [ "${SCHEMA_DECISION}" = verify-running-image ]; then
     ')"
   fi
   case "${RUNNING_VERSION}:${SCHEMA_VERSION}" in
-    50:51|50:52|51:52|50:53|51:53|52:53)
+    50:51|50:52|51:52|50:53|51:53|52:53|50:54|51:54|52:54|53:54)
       curl -fsS --max-time 5 "${HEALTH}" >/dev/null
       echo "[PORTFOLIO_IMAGE_COMPATIBLE] Imagem ${RUNNING_VERSION} em schema ${SCHEMA_VERSION}; preflight completo sera feito na imagem nova."
       ;;
@@ -159,6 +160,7 @@ apply_admin_migration() {
 apply_admin_migration 51 "${MIGRATION_051}"
 apply_admin_migration 52 "${MIGRATION_052}"
 apply_admin_migration 53 "${MIGRATION_053}"
+apply_admin_migration 54 "${MIGRATION_054}"
 
 OVERRIDE="$(mktemp /tmp/odontopix-image-XXXXXXXX.yaml)"
 printf 'services:\n  app:\n    image: %s\n' "${NEW_IMAGE}" > "${OVERRIDE}"

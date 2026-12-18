@@ -42,6 +42,15 @@ Durante a carga inicial e a instalação dos gatilhos, as leituras de
 `campaign_batch_members` continuam e as gravações aguardam o fim da transação.
 O aplicativo recebe apenas leitura na nova tabela. A migration recusa
 permissões administrativas herdadas pela conta `odontoart_pix_app`.
+
+A 054 (`054_reduce_sync_link_writes.sql`) exige o schema 53 completo e
+verifica o índice `campaign_batch_members_retry_queue_idx` da 004.
+Ela evita regravar a mesma parcela sem alteração durante a transação e
+remove três índices redundantes da fila. Os índices opcionais da 050-A
+permanecem intactos. A remoção pode bloquear brevemente leituras e gravações
+em `campaign_batch_members`. Se a transação da 054 falhar, o script encerra
+o deploy antes de trocar a imagem ou de interromper o timer.
+
 Cada migration usa uma transação separada com o administrador do PostgreSQL.
 
 Se o deploy falhar, corrija a causa e repita o comando. O script confere o
@@ -53,6 +62,7 @@ substitui o preflight da imagem anterior apenas nas seguintes combinações.
 | 51 | 50 |
 | 52 | 50 e 51 |
 | 53 | 50, 51 e 52 |
+| 54 | 50, 51, 52 e 53 |
 
 A nova imagem sempre passa pelo preflight completo antes da troca.
 

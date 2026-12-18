@@ -252,6 +252,7 @@ async function reopenUnpaidMembersForManualProcessing(
   const skipServed = scheduledReuseRunId ? `and not exists (
           select 1 from (${checkedGeneralSyncLinks(5, 1)}) checked
            where checked.member_link_id = cbm.id
+             and checked.target_installment_ref_id = cbm.target_installment_ref_id
              and cbm.processing_status = 'completed'
              and cbm.claim_token is null and cbm.claimed_at is null
              and cbm.processing_owner is null

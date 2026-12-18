@@ -59,7 +59,7 @@ export async function recordSuccessfulGeneralSyncTarget(
 
 /** The original run scope is authoritative even after financial promotion. */
 export function checkedGeneralSyncLinks(runParameter: number, batchParameter: number) {
-  return `select eligible.member_link_id, checked.source_batch_id, checked.checked_at
+  return `select eligible.member_link_id, eligible.target_installment_ref_id, checked.source_batch_id, checked.checked_at
             from general_sync_run_eligible_links eligible
             join general_sync_run_installments checked
               on checked.run_id = eligible.run_id
@@ -86,9 +86,13 @@ export async function reuseSuccessfulGeneralSyncTargets(
     client, "select current_setting('odontoart.canonical_sync', true) as value"
   );
   await clientQuery(client, "select set_config('odontoart.canonical_sync', 'on', true)");
+  // Resolve successful targets once, before touching the live batch. Joining
+  // all three tables directly can probe the run registry once per batch link.
   const updated = await clientQuery<{ updated_count: number; reused_count: number }>(
     client,
-    `with served as (
+    `with checked as materialized (
+       ${checkedGeneralSyncLinks(1, 2)}
+     ), served as (
        update campaign_batch_members cbm
           set processing_status = 'completed',
               processing_attempts = 0,
@@ -102,8 +106,10 @@ export async function reuseSuccessfulGeneralSyncTargets(
               processing_error_code = null,
               last_error = null,
               updated_at = now()
-         from (${checkedGeneralSyncLinks(1, 2)}) checked
-        where cbm.id = checked.member_link_id
+         from checked
+        where cbm.batch_id = $2::uuid
+          and cbm.id = checked.member_link_id
+          and cbm.target_installment_ref_id = checked.target_installment_ref_id
           and cbm.deleted_at is null
           and cbm.processing_status <> 'processing'
        returning checked.source_batch_id <> cbm.batch_id as from_other_batch

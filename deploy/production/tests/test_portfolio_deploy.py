@@ -69,6 +69,7 @@ docker)
             *"create trigger trg_track_portfolio_daily_balance"*) version=51 ;;
             *"create or replace function public.portfolio_report_date_v1"*) version=52 ;;
             *"create table public.dashboard_progress_links"*) version=53 ;;
+            *"create or replace function public.bind_campaign_batch_member_target_v1()"*) version=54 ;;
             *) exit 92 ;;
           esac
           event "admin-${version}"
@@ -100,6 +101,7 @@ class PortfolioDeployTest(unittest.TestCase):
             "db/migrations/051_portfolio_daily_balances.sql",
             "db/migrations/052_portfolio_report_date_parallel.sql",
             "db/migrations/053_dashboard_progress_links.sql",
+            "db/migrations/054_reduce_sync_link_writes.sql",
         ):
             target = app / relative
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -142,22 +144,27 @@ class PortfolioDeployTest(unittest.TestCase):
     def test_first_deploy_orders_backup_admin_validation_and_cutover(self):
         result, events = self.run_deploy()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        expected = ["old-preflight", "build", "backup", "backup-check", "admin-51", "admin-52", "admin-53",
-                    "runtime-migrations", "new-preflight", "timer-stop", "cutover", "health", "timer-start"]
+        expected = ["old-preflight", "build", "backup", "backup-check",
+                    "admin-51", "admin-52", "admin-53", "admin-54", "runtime-migrations",
+                    "new-preflight", "timer-stop", "cutover", "health", "timer-start"]
         self.assertEqual(events, expected)
         self.assertIn("pg_try_advisory_xact_lock(17483621,20260821)", (self.root / "admin-51.sql").read_text(encoding="utf8"))
-        for version, name in ((52, "portfolio_report_date_parallel"), (53, "dashboard_progress_links")):
+        for version, name in ((52, "portfolio_report_date_parallel"), (53, "dashboard_progress_links"),
+                              (54, "reduce_sync_link_writes")):
             migration = REPO / f"db/migrations/{version:03d}_{name}.sql"
             self.assertEqual((self.root / f"admin-{version}.sql").read_text(encoding="utf8").strip(),
                              migration.read_text(encoding="utf8").strip())
-        self.assertEqual((self.root / "schema").read_text().strip(), "53")
+        self.assertEqual((self.root / "schema").read_text().strip(), "54")
         self.assertFalse((self.root / "maintenance").exists())
 
     def test_retry_after_052_failure_resumes_from_051(self):
-        self.check_admin_retry(52, ["admin-52", "admin-53"])
+        self.check_admin_retry(52, ["admin-52", "admin-53", "admin-54"])
 
     def test_retry_after_053_failure_resumes_from_052(self):
-        self.check_admin_retry(53, ["admin-53"])
+        self.check_admin_retry(53, ["admin-53", "admin-54"])
+
+    def test_retry_after_054_failure_resumes_from_053(self):
+        self.check_admin_retry(54, ["admin-54"])
 
     def check_admin_retry(self, version, pending):
         failure, failed_events = self.run_deploy(FAIL_ADMIN=str(version))
@@ -172,11 +179,11 @@ class PortfolioDeployTest(unittest.TestCase):
         self.assertEqual(events[:2], ["old-inventory", "health"])
         self.assertNotIn("old-preflight", events)
         self.assertEqual([e for e in events if e.startswith("admin-")], pending)
-        self.assertLess(events.index("admin-53"), events.index("runtime-migrations"))
+        self.assertLess(events.index("admin-54"), events.index("runtime-migrations"))
         self.assertLess(events.index("new-preflight"), events.index("cutover"))
 
     def test_other_old_schema_remains_blocked(self):
-        for schema in ("51", "53"):
+        for schema in ("51", "53", "54"):
             with self.subTest(schema=schema):
                 (self.root / "schema").write_text(schema + "\n")
                 (self.root / "events").write_text("")
@@ -208,15 +215,26 @@ class PortfolioDeployTest(unittest.TestCase):
     def test_retry_with_image_52_after_new_preflight_failure(self):
         self.check_preflight_retry("52")
 
+    def test_retry_with_image_53_after_new_preflight_failure(self):
+        self.check_preflight_retry("53")
+
+    def test_schema_054_with_matching_image_requires_full_preflight(self):
+        (self.root / "schema").write_text("54\n")
+        result, events = self.run_deploy(OLD_INVENTORY="54")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(events[:2], ["old-inventory", "old-preflight"])
+        self.assertFalse(any(e.startswith("admin-") for e in events))
+        self.assertLess(events.index("new-preflight"), events.index("cutover"))
+
     def check_preflight_retry(self, version):
         (self.root / "schema").write_text(version + "\n")
         result, events = self.run_deploy(OLD_INVENTORY=version, FAIL_NEW_PREFLIGHT="1")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("old-preflight", events)
-        self.assertIn("admin-53", events)
+        self.assertIn("admin-54", events)
         self.assertIn("new-preflight", events)
         self.assertNotIn("timer-stop", events)
-        self.assertEqual((self.root / "schema").read_text().strip(), "53")
+        self.assertEqual((self.root / "schema").read_text().strip(), "54")
         (self.root / "events").write_text("")
         retry, retried_events = self.run_deploy(OLD_INVENTORY=version)
         self.assertEqual(retry.returncode, 0, retry.stdout + retry.stderr)
