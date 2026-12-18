@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deploy controlado da VPS Docker ODONTOPIX: somente app; PostgreSQL intocado.
+# Deploy no servidor Linux físico. Recria somente o app e preserva o contêiner do banco.
 set -Eeuo pipefail
 umask 077
 [ "${EUID}" -eq 0 ] || { echo "Execute como root" >&2; exit 1; }
@@ -89,13 +89,14 @@ HAS_048=0
 SCHEMA_DECISION="$(bash "${APP}/deploy/production/guard-048-deploy.sh" "${SCHEMA_VERSION}" "${HAS_048}")"
 MIGRATION_051="${APP}/db/migrations/051_portfolio_daily_balances.sql"
 MIGRATION_052="${APP}/db/migrations/052_portfolio_report_date_parallel.sql"
-for migration in "${MIGRATION_051}" "${MIGRATION_052}"; do
+MIGRATION_053="${APP}/db/migrations/053_dashboard_progress_links.sql"
+for migration in "${MIGRATION_051}" "${MIGRATION_052}" "${MIGRATION_053}"; do
   [ -s "${migration}" ] || { echo "Migration ausente ou vazia: ${migration}" >&2; exit 1; }
 done
 if [ "${SCHEMA_DECISION}" = verify-running-image ]; then
-  # A failed cut may leave only the additive 051 and/or its compatible 052 fix ahead of the app.
+  # A failed cut may leave compatible migrations 051–053 ahead of the app.
   RUNNING_VERSION=""
-  if [[ "${SCHEMA_VERSION}" == 51 || "${SCHEMA_VERSION}" == 52 ]]; then
+  if [[ "${SCHEMA_VERSION}" == 51 || "${SCHEMA_VERSION}" == 52 || "${SCHEMA_VERSION}" == 53 ]]; then
     RUNNING_VERSION="$(docker exec odontopix-app-1 node -e '
       const fs = require("node:fs");
       const versions = fs.readdirSync("db/migrations").filter(f => /^\d+_.*\.sql$/.test(f)).map(f => Number(f.split("_")[0])).sort((a,b) => a-b);
@@ -104,7 +105,7 @@ if [ "${SCHEMA_DECISION}" = verify-running-image ]; then
     ')"
   fi
   case "${RUNNING_VERSION}:${SCHEMA_VERSION}" in
-    50:51|50:52|51:52)
+    50:51|50:52|51:52|50:53|51:53|52:53)
       curl -fsS --max-time 5 "${HEALTH}" >/dev/null
       echo "[PORTFOLIO_IMAGE_COMPATIBLE] Imagem ${RUNNING_VERSION} em schema ${SCHEMA_VERSION}; preflight completo sera feito na imagem nova."
       ;;
@@ -136,9 +137,8 @@ docker exec odontopix-db-1 sh -lc \
 test -s "${DUMP}"
 docker exec -i odontopix-db-1 pg_restore -l < "${DUMP}" >/dev/null
 
-# 051 creates an admin-owned function and 052 replaces it. Each transaction
-# verifies its predecessor under the migration lock before changing the database.
-apply_portfolio_migration() {
+# Each transaction verifies its predecessor under the migration lock.
+apply_admin_migration() {
   local version="$1" sql_file="$2"
   if (( SCHEMA_VERSION >= version )); then
     echo "[0${version}_MIGRATION_SKIPPED] Migration ja aplicada."
@@ -156,8 +156,9 @@ apply_portfolio_migration() {
     'exec psql -X -v ON_ERROR_STOP=1 --single-transaction -f - -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-postgres}"' < "${sql_file}"
   echo "[0${version}_MIGRATION_APPLIED] Migration aplicada."
 }
-apply_portfolio_migration 51 "${MIGRATION_051}"
-apply_portfolio_migration 52 "${MIGRATION_052}"
+apply_admin_migration 51 "${MIGRATION_051}"
+apply_admin_migration 52 "${MIGRATION_052}"
+apply_admin_migration 53 "${MIGRATION_053}"
 
 OVERRIDE="$(mktemp /tmp/odontopix-image-XXXXXXXX.yaml)"
 printf 'services:\n  app:\n    image: %s\n' "${NEW_IMAGE}" > "${OVERRIDE}"

@@ -1,5 +1,81 @@
 # Leituras da sincronização geral
 
+## Consulta de progresso global com a migration 053
+
+Na medição de 17/12/2026 no servidor Linux físico, o progresso global foi
+consultado 449 vezes em 513 segundos. Uma única aba visível pode gerar esse
+volume durante a sincronização. O indicador e o cartão já compartilham a
+leitura sem filtro na mesma aba. A frequência de atualização permanece igual.
+
+A tabela `dashboard_progress_links` guarda uma linha por parcela com pelo
+menos um vínculo não excluído. A lista contém os IDs dos lotes desses
+vínculos. A migration 023 garante a unicidade de cada par de parcela e lote.
+A função `track_dashboard_progress_links_v1()` mantém a lista na mesma
+transação da inclusão, alteração ou exclusão. Atualizar apenas o estado de
+processamento, o valor ou a data da consulta não regrava essa lista.
+
+A consulta verifica se o primeiro lote ainda está ativo em uma campanha ativa.
+Se necessário, verifica os demais lotes da parcela. A mesma instrução SQL
+confere o estado financeiro atual e as consultas bem-sucedidas da execução.
+Não se armazenam saldos nem resultados do indicador. Os filtros de campanha
+e lote continuam lendo diretamente os vínculos selecionados.
+
+### Comparação local com 6596861
+
+O PostgreSQL 17.12 local continha 306.762 vínculos, 98.762 parcelas e 61 lotes.
+A carga inicial agrupou 305.001 vínculos em 97.001 linhas e ocupou 15 MB,
+incluindo o índice. Cada cenário teve dois aquecimentos e nove pares de
+medições em ordem alternada, com JIT local desligado e transação de leitura.
+Os acessos a blocos compartilhados vêm de um plano executado por versão e
+cenário. Os tempos são medianas das consultas com a transação.
+
+| Cenário | Acessos antes | Acessos com 053 | Tempo antes | Tempo com 053 |
+|---|---:|---:|---:|---:|
+| Após VACUUM ANALYZE | 3.882 | 3.259 | 571 ms | 273 ms |
+| Após 40 mil atualizações | 26.704 | 3.259 | 762 ms | 311 ms |
+| Após novo ANALYZE | 26.704 | 3.259 | 581 ms | 230 ms |
+
+As leituras retornaram 21.600 de 58.201 parcelas, iguais à consulta
+independente. Em uma transação que ocultou os 20 lotes mais frequentes na
+primeira posição da lista, 73.542 parcelas exigiram conferir os demais lotes.
+As duas versões retornaram 21.600 de 52.891 e a transação foi desfeita.
+
+Os blocos incluem acessos em memória. Na primeira leitura após o VACUUM,
+os blocos fora do cache do PostgreSQL passaram de 223 para 1.411. Após as
+40 mil atualizações, passaram de 10.900 para 1.413. Esses valores dependem
+do conteúdo do cache e da ordem das consultas. O ganho da consulta global
+não estima o ganho do ciclo completo.
+
+### Verificação após o deploy
+
+Compare o número de chamadas, os blocos por chamada e os blocos fora do cache
+por chamada em janelas com a mesma quantidade de telas visíveis. Identifique
+o novo SQL pela referência a `dashboard_progress_links`. O identificador
+da consulta anterior mudou. Acompanhe também o custo de importações e
+exclusões, que passam a atualizar as listas de lotes.
+
+Para auditar a correspondência dos vínculos, execute esta consulta de
+leitura fora do intervalo de medição. Ela percorre as duas tabelas e deve
+retornar zero divergências. Uma diferença exige investigar a origem antes
+de usar a contagem para comparar o desempenho.
+
+```sql
+select count(*) as divergencias
+from (
+  select target_id, batch_id
+  from (
+    select target_installment_ref_id as target_id, batch_id, 1 as delta
+      from public.campaign_batch_members
+     where deleted_at is null and target_installment_ref_id is not null
+    union all
+    select target_installment_ref_id, unnest(batch_ids), -1
+      from public.dashboard_progress_links
+  ) links
+  group by target_id, batch_id
+  having sum(delta) <> 0
+) differences;
+```
+
 ## Reserva da fila na sincronização geral
 
 Na primeira passagem da janela V2 com persistência agrupada, cada reposição

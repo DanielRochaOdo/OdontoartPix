@@ -64,7 +64,7 @@ describe("051-A.2 real endpoint handlers with controlled database", () => {
     expect(financialCalls()).toHaveLength(1);
     expect(mocks.connect).toHaveBeenCalledTimes(1);
     expect(mocks.query.mock.calls).toEqual([
-      ["begin read only"], ["SET LOCAL jit = off"], [GLOBAL_SQL, [runId, [], []]], ["commit"]
+      ["begin read only"], ["SET LOCAL jit = off"], [GLOBAL_SQL, [runId]], ["commit"]
     ]);
     expect(mocks.release).toHaveBeenCalledExactlyOnceWith(false);
     for (const response of responses) {
@@ -111,7 +111,7 @@ describe("051-A.2 real endpoint handlers with controlled database", () => {
     // Both auth calls have started; yield to finish dashboard admission.
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(mocks.auth).toHaveBeenCalledTimes(2);
-    expect(financialCalls()).toEqual([[GLOBAL_SQL, [runId, [], []]]]);
+    expect(financialCalls()).toEqual([[GLOBAL_SQL, [runId]]]);
     gate.resolve({ rows: [counters] });
     const [g, d] = await Promise.all([global, dashboard]);
     expect((await g.json()).data).toMatchObject({ uniqueUnpaidProgress: counters, totalItems: 100, processedItems: 60 });
@@ -133,14 +133,14 @@ describe("051-A.2 real endpoint handlers with controlled database", () => {
   it("never replaces filtered financial counts with the global scope", async () => {
     const gate = deferred();
     setup((params: unknown) => {
-      const values = params as [string, string[], string[]];
-      return values[2].length ? { rows: [{ total: 2, processed: 1 }] } : gate.promise;
+      const values = params as [string] | [string, string[], string[]];
+      return values.length === 3 && values[2].length ? { rows: [{ total: 2, processed: 1 }] } : gate.promise;
     });
     const global = globalGET();
     await vi.waitFor(() => expect(financialCalls()).toHaveLength(1));
     const d = await dashboardGET(request("&batchId=" + batch));
     expect((await d.json()).data).toEqual({ total: 2, processed: 1 });
-    expect(financialCalls()[0]).toEqual([GLOBAL_SQL, [runId, [], []]]);
+    expect(financialCalls()[0]).toEqual([GLOBAL_SQL, [runId]]);
     expect(financialCalls()[1]).toEqual([SQL, [runId, [], [batch]]]);
     expect(financialCalls()).toHaveLength(2);
     gate.resolve({ rows: [counters] });

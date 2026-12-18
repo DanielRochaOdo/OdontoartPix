@@ -1,6 +1,7 @@
 - Ao concluir cada modificação, informe se houve migration e, em caso positivo, qual(is).
 - Informe se houve criação ou alteração de Functions que não sejam provenientes de migration e identifique qual(is).
 - Use a linguagem padrão ASD-TSE100 para se comunicar comigo.
+- Todo o ambiente de produção roda em um servidor Linux físico. Não há VPS. Use o termo “servidor Linux físico” ao se referir a essa máquina.
 
 ## Princípios obrigatórios de engenharia
 

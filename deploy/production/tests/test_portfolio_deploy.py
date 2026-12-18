@@ -68,6 +68,7 @@ docker)
           case "${sql}" in
             *"create trigger trg_track_portfolio_daily_balance"*) version=51 ;;
             *"create or replace function public.portfolio_report_date_v1"*) version=52 ;;
+            *"create table public.dashboard_progress_links"*) version=53 ;;
             *) exit 92 ;;
           esac
           event "admin-${version}"
@@ -98,6 +99,7 @@ class PortfolioDeployTest(unittest.TestCase):
             "scripts/051-maintenance-sql.sh",
             "db/migrations/051_portfolio_daily_balances.sql",
             "db/migrations/052_portfolio_report_date_parallel.sql",
+            "db/migrations/053_dashboard_progress_links.sql",
         ):
             target = app / relative
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -140,35 +142,47 @@ class PortfolioDeployTest(unittest.TestCase):
     def test_first_deploy_orders_backup_admin_validation_and_cutover(self):
         result, events = self.run_deploy()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        expected = ["old-preflight", "build", "backup", "backup-check", "admin-51", "admin-52",
+        expected = ["old-preflight", "build", "backup", "backup-check", "admin-51", "admin-52", "admin-53",
                     "runtime-migrations", "new-preflight", "timer-stop", "cutover", "health", "timer-start"]
         self.assertEqual(events, expected)
         self.assertIn("pg_try_advisory_xact_lock(17483621,20260821)", (self.root / "admin-51.sql").read_text(encoding="utf8"))
-        migration = REPO / "db/migrations/052_portfolio_report_date_parallel.sql"
-        self.assertEqual((self.root / "admin-52.sql").read_text(encoding="utf8").strip(),
-                         migration.read_text(encoding="utf8").strip())
-        self.assertEqual((self.root / "schema").read_text().strip(), "52")
+        for version, name in ((52, "portfolio_report_date_parallel"), (53, "dashboard_progress_links")):
+            migration = REPO / f"db/migrations/{version:03d}_{name}.sql"
+            self.assertEqual((self.root / f"admin-{version}.sql").read_text(encoding="utf8").strip(),
+                             migration.read_text(encoding="utf8").strip())
+        self.assertEqual((self.root / "schema").read_text().strip(), "53")
         self.assertFalse((self.root / "maintenance").exists())
 
     def test_retry_after_052_failure_resumes_from_051(self):
-        failure, failed_events = self.run_deploy(FAIL_ADMIN="52")
+        self.check_admin_retry(52, ["admin-52", "admin-53"])
+
+    def test_retry_after_053_failure_resumes_from_052(self):
+        self.check_admin_retry(53, ["admin-53"])
+
+    def check_admin_retry(self, version, pending):
+        failure, failed_events = self.run_deploy(FAIL_ADMIN=str(version))
         self.assertNotEqual(failure.returncode, 0)
-        self.assertEqual(failed_events[-2:], ["admin-51", "admin-52"])
-        self.assertEqual((self.root / "schema").read_text().strip(), "51")
+        self.assertEqual(failed_events[-2:], [f"admin-{version - 1}", f"admin-{version}"])
+        self.assertEqual((self.root / "schema").read_text().strip(), str(version - 1))
+        self.assertNotIn("runtime-migrations", failed_events)
+        self.assertNotIn("timer-stop", failed_events)
         (self.root / "events").write_text("")
         result, events = self.run_deploy()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("old-inventory", events)
+        self.assertEqual(events[:2], ["old-inventory", "health"])
         self.assertNotIn("old-preflight", events)
-        self.assertNotIn("admin-51", events)
-        self.assertLess(events.index("admin-52"), events.index("runtime-migrations"))
+        self.assertEqual([e for e in events if e.startswith("admin-")], pending)
+        self.assertLess(events.index("admin-53"), events.index("runtime-migrations"))
         self.assertLess(events.index("new-preflight"), events.index("cutover"))
 
     def test_other_old_schema_remains_blocked(self):
-        (self.root / "schema").write_text("51\n")
-        result, events = self.run_deploy(OLD_INVENTORY="49")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(events, ["old-inventory", "old-preflight"])
+        for schema in ("51", "53"):
+            with self.subTest(schema=schema):
+                (self.root / "schema").write_text(schema + "\n")
+                (self.root / "events").write_text("")
+                result, events = self.run_deploy(OLD_INVENTORY="49")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(events, ["old-inventory", "old-preflight"])
 
     def test_admin_failure_keeps_old_app_and_timer(self):
         result, events = self.run_deploy(FAIL_ADMIN="51")
@@ -191,19 +205,23 @@ class PortfolioDeployTest(unittest.TestCase):
     def test_retry_with_image_51_after_new_preflight_failure(self):
         self.check_preflight_retry("51")
 
+    def test_retry_with_image_52_after_new_preflight_failure(self):
+        self.check_preflight_retry("52")
+
     def check_preflight_retry(self, version):
         (self.root / "schema").write_text(version + "\n")
         result, events = self.run_deploy(OLD_INVENTORY=version, FAIL_NEW_PREFLIGHT="1")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("old-preflight", events)
-        self.assertIn("admin-52", events)
+        self.assertIn("admin-53", events)
         self.assertIn("new-preflight", events)
         self.assertNotIn("timer-stop", events)
+        self.assertEqual((self.root / "schema").read_text().strip(), "53")
         (self.root / "events").write_text("")
         retry, retried_events = self.run_deploy(OLD_INVENTORY=version)
         self.assertEqual(retry.returncode, 0, retry.stdout + retry.stderr)
-        self.assertNotIn("admin-51", retried_events)
-        self.assertNotIn("admin-52", retried_events)
+        self.assertFalse(any(e.startswith("admin-") for e in retried_events))
+        self.assertEqual(retried_events[:2], ["old-inventory", "health"])
         self.assertNotIn("old-preflight", retried_events)
         self.assertIn("new-preflight", retried_events)
         self.assertIn("cutover", retried_events)
