@@ -1,5 +1,6 @@
 import { PortfolioEvolutionPanel } from "@/components/financial-report-panels";
 import Link from "next/link";
+import { AnimatedNumber } from "@/components/animated-number";
 import { DashboardAgreedMetricCard } from "@/components/dashboard-agreed-metric-card";
 import { DashboardDonutCharts } from "@/components/dashboard-donut-charts";
 import { DashboardFilters } from "@/components/dashboard-filters";
@@ -285,7 +286,7 @@ export default async function DashboardPage({
                   className="group flex min-h-[112px] items-center gap-4 rounded-2xl border border-subtle bg-surface-primary p-4 shadow-[0_5px_22px_rgba(31,49,85,0.045)] transition hover:border-[#FF5B5B]/70 hover:bg-[#fff7f7]    "
                 >
                   <span className={`inline-flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border transition group-hover:shadow-[0_0_18px_rgba(255,91,91,0.22)] ${metricIconClass(card.label)}`}><MetricIcon label={card.label} /></span>
-                  <div className="min-w-0"><p className="text-[13px] leading-4 text-secondary ">{card.label}</p><div className="mt-1 text-2xl font-semibold leading-tight text-primary ">{card.value}</div></div>
+                  <div className="min-w-0"><p className="text-[13px] leading-4 text-secondary ">{card.label}</p><div className="mt-1 text-2xl font-semibold leading-tight text-primary "><AnimatedNumber value={card.value} /></div></div>
                 </Link>
               ) : (
                 <article
@@ -293,7 +294,7 @@ export default async function DashboardPage({
                   className="group flex min-h-[112px] items-center gap-4 rounded-2xl border border-subtle bg-surface-primary p-4 shadow-[0_5px_22px_rgba(31,49,85,0.045)] transition hover:border-brand/70 hover:bg-surface-hover     "
                 >
                   <span className={`inline-flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border transition group-hover:shadow-[0_0_18px_rgba(0,229,195,0.2)] ${metricIconClass(card.label)}`}><MetricIcon label={card.label} /></span>
-                  <div className="min-w-0"><p className="text-[13px] leading-4 text-secondary ">{card.label}</p><div className={`mt-1 text-2xl font-semibold leading-tight tracking-tight ${card.label === "Valor pago" ? "text-brand " : card.label === "Valor pendente" ? "text-[#d94352] dark:text-rose-400" : "text-primary "}`}>{card.value}</div></div>
+                  <div className="min-w-0"><p className="text-[13px] leading-4 text-secondary ">{card.label}</p><div className={`mt-1 text-2xl font-semibold leading-tight tracking-tight ${card.label === "Valor pago" ? "text-brand " : card.label === "Valor pendente" ? "text-[#d94352] dark:text-rose-400" : "text-primary "}`}><AnimatedNumber value={card.value} /></div></div>
                 </article>
               )
             ))}

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { AnimatedNumber } from "@/components/animated-number";
 import { ManualDashboardIcon } from "@/components/manual-dashboard-icon";
 import { subscribeProcessingRealtime } from "@/lib/processing-realtime";
 
@@ -90,7 +91,7 @@ function Metric({
   tone
 }: {
   label: string;
-  value: string;
+  value: number | string;
   icon: "active" | "errors" | "running" | "campaigns" | "parcels" | "totalValue";
   tone: "emerald" | "red" | "sky";
 }) {
@@ -107,7 +108,7 @@ function Metric({
       </span>
       <div className="min-w-0">
         <p className="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">{label}</p>
-        <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-50">{value}</p>
+        <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-50"><AnimatedNumber value={value} /></p>
       </div>
     </div>
   );
@@ -128,7 +129,7 @@ function ChangesMetric({ count, open, onClick }: { count: number; open: boolean;
       </span>
       <div className="min-w-0 flex-1">
         <p className="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Alterações encontradas</p>
-        <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-50">{formatInteger(count)}</p>
+        <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-50"><AnimatedNumber value={count} /></p>
         <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
           {hasChanges ? (open ? "Ocultar detalhes" : "Clique para ver o que mudou") : "Nenhuma mudança financeira"}
         </p>
@@ -329,11 +330,11 @@ export function AssociadosProcessingPanel() {
             {title}
           </div>
           <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
-            Escopo fechado no momento do clique: {formatInteger(visibleSnapshot.requestedCount)} registro(s), {formatInteger(visibleSnapshot.campaignCount)} campanha(s) e {formatInteger(visibleSnapshot.batchCount)} lote(s).
+            Escopo fechado no momento do clique: <AnimatedNumber value={visibleSnapshot.requestedCount} /> registro(s), <AnimatedNumber value={visibleSnapshot.campaignCount} /> campanha(s) e <AnimatedNumber value={visibleSnapshot.batchCount} /> lote(s).
           </p>
           {activeRequestCount > 1 ? (
             <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">
-              Existem {formatInteger(activeRequestCount)} operações manuais ativas. Este painel acompanha a mais recente e alternará para a próxima quando ela terminar.
+              Existem <AnimatedNumber value={activeRequestCount} /> operações manuais ativas. Este painel acompanha a mais recente e alternará para a próxima quando ela terminar.
             </p>
           ) : null}
           {stopError ? <p className="mt-2 text-xs font-medium text-red-700 dark:text-red-300">{stopError}</p> : null}
@@ -368,15 +369,15 @@ export function AssociadosProcessingPanel() {
       </div>
 
       <div className="mt-5 grid gap-3 md:grid-cols-3">
-        <Metric label="Campanhas" value={formatInteger(visibleSnapshot.campaignCount)} icon="campaigns" tone="emerald" />
-        <Metric label="Lotes" value={formatInteger(visibleSnapshot.batchCount)} icon="parcels" tone="sky" />
+        <Metric label="Campanhas" value={visibleSnapshot.campaignCount} icon="campaigns" tone="emerald" />
+        <Metric label="Lotes" value={visibleSnapshot.batchCount} icon="parcels" tone="sky" />
         <Metric label="Registros" value={`${formatInteger(visibleSnapshot.completedCount)} / ${formatInteger(visibleSnapshot.requestedCount)}`} icon="totalValue" tone="sky" />
       </div>
 
       <div className="mt-3 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-        <Metric label="Sucesso" value={formatInteger(visibleSnapshot.successCount)} icon="active" tone="emerald" />
-        <Metric label="Erros" value={formatInteger(visibleSnapshot.failedCount)} icon="errors" tone="red" />
-        <Metric label="Em processamento" value={formatInteger(visibleSnapshot.processingCount + visibleSnapshot.queuedCount)} icon="running" tone="sky" />
+        <Metric label="Sucesso" value={visibleSnapshot.successCount} icon="active" tone="emerald" />
+        <Metric label="Erros" value={visibleSnapshot.failedCount} icon="errors" tone="red" />
+        <Metric label="Em processamento" value={visibleSnapshot.processingCount + visibleSnapshot.queuedCount} icon="running" tone="sky" />
         <ChangesMetric
           count={visibleSnapshot.updatedCount}
           open={changesOpen}
@@ -396,7 +397,7 @@ export function AssociadosProcessingPanel() {
                 Comparação entre o estado financeiro no momento do clique e o estado confirmado após a consulta ao ERP.
               </p>
             </div>
-            {changes ? <span className="text-xs font-semibold text-amber-800 dark:text-amber-300">{formatInteger(changes.total)} associado(s) alterado(s)</span> : null}
+            {changes ? <span className="text-xs font-semibold text-amber-800 dark:text-amber-300"><AnimatedNumber value={changes.total} /> associado(s) alterado(s)</span> : null}
           </div>
 
           {changesLoading ? <p className="mt-4 text-sm text-slate-600 dark:text-slate-300">Carregando alterações...</p> : null}
@@ -458,7 +459,7 @@ export function AssociadosProcessingPanel() {
       <div className="mt-5">
         <div className="flex items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
           <span>Progresso dos registros selecionados</span>
-          <strong className="text-slate-800 dark:text-slate-100">{formatPercent(progress)}</strong>
+          <strong className="text-slate-800 dark:text-slate-100"><AnimatedNumber value={formatPercent(progress)} /></strong>
         </div>
         <div className="mt-2 h-2.5 overflow-hidden rounded-full bg-slate-200 dark:bg-[#22324a]">
           <div
@@ -467,10 +468,10 @@ export function AssociadosProcessingPanel() {
           />
         </div>
         <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
-          <span>Na fila: <strong>{formatInteger(visibleSnapshot.queuedCount)}</strong></span>
-          <span>Executando: <strong>{formatInteger(visibleSnapshot.processingCount)}</strong></span>
-          <span>Finalizados: <strong>{formatInteger(visibleSnapshot.completedCount)}</strong></span>
-          {visibleSnapshot.cancelledCount > 0 ? <span>Interrompidos: <strong>{formatInteger(visibleSnapshot.cancelledCount)}</strong></span> : null}
+          <span>Na fila: <strong><AnimatedNumber value={visibleSnapshot.queuedCount} /></strong></span>
+          <span>Executando: <strong><AnimatedNumber value={visibleSnapshot.processingCount} /></strong></span>
+          <span>Finalizados: <strong><AnimatedNumber value={visibleSnapshot.completedCount} /></strong></span>
+          {visibleSnapshot.cancelledCount > 0 ? <span>Interrompidos: <strong><AnimatedNumber value={visibleSnapshot.cancelledCount} /></strong></span> : null}
         </div>
       </div>
     </section>

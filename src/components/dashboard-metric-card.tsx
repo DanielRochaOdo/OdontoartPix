@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { AnimatedNumber } from "@/components/animated-number";
 import { ManualDashboardIcon, type ManualDashboardIconName } from "@/components/manual-dashboard-icon";
 import { formatCurrencyBR } from "@/lib/money";
 
@@ -179,7 +180,7 @@ export function DashboardMetricCard({
     <>
       <button type="button" onClick={openCard} className="group flex min-h-[112px] w-full items-center gap-4 rounded-2xl border border-subtle bg-surface-primary p-4 text-left shadow-[0_5px_22px_rgba(31,49,85,0.045)] transition hover:border-brand/70 hover:bg-surface-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-[#00a98f]    ">
         <span className="inline-flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-[#22D58C]/50 bg-[#22D58C]/10 text-[#22D58C] transition group-hover:shadow-[0_0_18px_rgba(34,213,140,0.22)]"><ManualDashboardIcon name={icon} className="h-9 w-9" /></span>
-        <span className="min-w-0"><span className="block text-[13px] leading-4 text-secondary ">{label}</span><span className={`mt-1 block text-2xl font-semibold leading-tight tracking-tight ${valueClassName}`}>{value}</span><span className="mt-1 block text-[10px] text-muted">Clique para ver a variação</span></span>
+        <span className="min-w-0"><span className="block text-[13px] leading-4 text-secondary ">{label}</span><span className={`mt-1 block text-2xl font-semibold leading-tight tracking-tight ${valueClassName}`}><AnimatedNumber value={value} /></span><span className="mt-1 block text-[10px] text-muted">Clique para ver a variação</span></span>
       </button>
 
       {modalOpen ? (
@@ -191,20 +192,20 @@ export function DashboardMetricCard({
                 <div className="mt-5 grid gap-3 sm:grid-cols-3">
                   <div className="rounded-xl border border-subtle bg-surface-secondary p-4">
                     <p className="text-xs text-secondary">Valor pago</p>
-                    <p className="mt-1 text-2xl font-semibold text-brand">{formatCurrencyBR(numericValue)}</p>
+                    <p className="mt-1 text-2xl font-semibold text-brand"><AnimatedNumber value={formatCurrencyBR(numericValue)} /></p>
                   </div>
                   <div className="rounded-xl border border-subtle bg-surface-secondary p-4">
                     <p className="text-xs text-secondary">Quantidade de parcelas</p>
                     <p className="mt-1 text-2xl font-semibold">
                       {detailsLoading ? "..." : paidValueDetails
-                        ? paidValueDetails.installmentCount.toLocaleString("pt-BR") : "Não disponível"}
+                        ? <AnimatedNumber value={paidValueDetails.installmentCount} /> : "Não disponível"}
                     </p>
                   </div>
                   <div className="rounded-xl border border-subtle bg-surface-secondary p-4">
                     <p className="text-xs text-secondary">Associados únicos</p>
                     <p className="mt-1 text-2xl font-semibold">
                       {detailsLoading ? "..." : paidValueDetails
-                        ? paidValueDetails.memberCount.toLocaleString("pt-BR") : "Não disponível"}
+                        ? <AnimatedNumber value={paidValueDetails.memberCount} /> : "Não disponível"}
                     </p>
                     <p className="mt-1 text-[10px] text-muted">Um associado é contado uma vez, mesmo com várias parcelas pagas.</p>
                   </div>
@@ -225,7 +226,7 @@ export function DashboardMetricCard({
             ) : (
               <div className="mt-5 grid gap-4 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)]">
               <div>
-                <div className="rounded-xl border border-subtle bg-surface-secondary p-4  "><p className="text-xs text-secondary ">Valor atual geral</p><p className="mt-1 text-2xl font-semibold">{formatValue(numericValue, kind)}</p><p className="mt-4 text-xs text-secondary ">Última leitura geral</p><p className="mt-1 font-medium">{previous === null ? "Não disponível" : formatValue(previous, kind)}</p></div>
+                <div className="rounded-xl border border-subtle bg-surface-secondary p-4  "><p className="text-xs text-secondary ">Valor atual geral</p><p className="mt-1 text-2xl font-semibold"><AnimatedNumber value={formatValue(numericValue, kind)} /></p><p className="mt-4 text-xs text-secondary ">Última leitura geral</p><p className="mt-1 font-medium">{previous === null ? "Não disponível" : formatValue(previous, kind)}</p></div>
                 <div className={`mt-3 rounded-xl border p-4 ${variation === null || variation === 0 ? "border-subtle bg-surface-secondary  " : variation > 0 ? "border-[#22D58C]/40 bg-[#22D58C]/10 text-[#08774e] dark:text-[#72f0bc]" : "border-[#FF5B5B]/40 bg-[#FF5B5B]/10 text-[#b52e3d] dark:text-[#ff9ba3]"}`}><p className="text-xs opacity-80">{kind === "currency" ? "Variação em valor" : kind === "percentage" ? "Variação em pontos percentuais" : "Variação em quantidade"}</p><p className="mt-1 text-lg font-semibold">{variationLabel}</p></div>
               </div>
               {label === "Pagos" && variation !== null && variation > 0 ? (

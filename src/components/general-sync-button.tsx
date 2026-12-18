@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useSearchParams } from "next/navigation";
 import { emitMetricsSync } from "@/lib/metrics-sync";
@@ -11,6 +11,7 @@ import {
   observeUniqueUnpaidProgress
 } from "@/lib/processing-realtime";
 import { normalizeProcessingProgress } from "@/lib/processing-progress";
+import { AnimatedNumber } from "@/components/animated-number";
 import { ManualDashboardIcon, type ManualDashboardIconName } from "@/components/manual-dashboard-icon";
 import { useAutomaticSyncLock, AUTOMATIC_SYNC_LOCK_TOOLTIP } from "@/components/automatic-sync-lock-provider";
 
@@ -25,58 +26,8 @@ function SyncIcon({ spinning = false }: { spinning?: boolean }) {
   return <ManualDashboardIcon name="apply" className={`h-5 w-5 ${spinning ? "animate-spin" : ""}`} />;
 }
 
-function formatInteger(value: number) {
-  return value.toLocaleString("pt-BR");
-}
-
 function formatPercent(value: number) {
   return `${value.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%`;
-}
-
-function AnimatedNumber({
-  value,
-  formatter = formatInteger,
-  className
-}: {
-  value: number;
-  formatter?: (value: number) => string;
-  className?: string;
-}) {
-  const [displayValue, setDisplayValue] = useState(value);
-  const displayValueRef = useRef(value);
-  const frameRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    const from = displayValueRef.current;
-    if (from === value) return;
-
-    if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
-    const difference = Math.abs(value - from);
-    const duration = difference <= 20 ? 450 : Math.min(950, 500 + difference * 3);
-    const startedAt = performance.now();
-
-    function step(now: number) {
-      const progress = Math.min(1, (now - startedAt) / duration);
-      const eased = 1 - (1 - progress) ** 3;
-      const next = from + (value - from) * eased;
-      displayValueRef.current = next;
-      setDisplayValue(next);
-      if (progress < 1) {
-        frameRef.current = requestAnimationFrame(step);
-      } else {
-        frameRef.current = null;
-        displayValueRef.current = value;
-        setDisplayValue(value);
-      }
-    }
-
-    frameRef.current = requestAnimationFrame(step);
-    return () => {
-      if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
-    };
-  }, [value]);
-
-  return <span className={className}>{formatter(displayValue)}</span>;
 }
 
 function ProcessingMetricCard({
@@ -617,7 +568,7 @@ export function GeneralSyncButton({
               <div>
                 <p className="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Lotes</p>
                 <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-50"><AnimatedNumber value={run.completedBatchCount} /> / <AnimatedNumber value={run.batchCount} /></p>
-                <p className="text-xs text-slate-500 dark:text-slate-400"><AnimatedNumber value={baseProgress} formatter={formatPercent} /> concluídos</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400"><AnimatedNumber value={formatPercent(baseProgress)} /> concluídos</p>
               </div>
             </div>
             <div className="flex items-center gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4 transition hover:border-sky-300 hover:bg-sky-50/40 dark:border-[#243650] dark:bg-[#111d30] dark:hover:border-sky-500/50 dark:hover:bg-[#14263a]">
@@ -626,7 +577,7 @@ export function GeneralSyncButton({
                 <p className="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Registros</p>
                 {progressError ? <p role="alert" className="text-xs text-red-600 dark:text-red-300">{progressError}</p> : null}
                 <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-50">{currentUniqueUnpaid ? <><AnimatedNumber value={currentUniqueUnpaid.processed} /> / <AnimatedNumber value={currentUniqueUnpaid.total} /></> : "— / —"}</p>
-                <p className="text-xs text-slate-500 dark:text-slate-400">{currentUniqueUnpaid ? <AnimatedNumber value={runProgress} formatter={formatPercent} /> : "—"} processados</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">{currentUniqueUnpaid ? <AnimatedNumber value={formatPercent(runProgress)} /> : "—"} processados</p>
               </div>
             </div>
           </div>
@@ -645,10 +596,10 @@ export function GeneralSyncButton({
                         <span className="h-2 w-2 animate-pulse rounded-full bg-sky-500" aria-hidden="true" />
                         Processando agora
                       </p>
-                      <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">Lote {currentBatch.position} de {run.batchCount}</p>
+                      <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">Lote <AnimatedNumber value={currentBatch.position} /> de <AnimatedNumber value={run.batchCount} /></p>
                       <h3 className="text-lg font-semibold text-slate-900 dark:text-slate-50">{currentBatch.name}</h3>
                     </div>
-                    <span className="text-lg font-semibold text-sky-700 dark:text-sky-300"><AnimatedNumber value={currentBatchProgress} formatter={formatPercent} /></span>
+                    <span className="text-lg font-semibold text-sky-700 dark:text-sky-300"><AnimatedNumber value={formatPercent(currentBatchProgress)} /></span>
                   </div>
                   <div className="processing-progress-track mt-3 h-2.5 overflow-hidden rounded-full bg-white/80 dark:bg-slate-900/80">
                     <div className={`processing-progress-fill h-full rounded-full bg-sky-500 transition-[width] duration-700 ease-out ${currentBatchProgress >= 100 ? "bg-emerald-500" : ""}`} style={{ width: `${currentBatchProgress}%` }} />
@@ -686,7 +637,7 @@ export function GeneralSyncButton({
               </div>
               {currentBatch.processedCount === 0 && currentBatch.processingCount > 0 ? (
                 <p className="mt-3 text-xs font-medium text-sky-700 dark:text-sky-300">
-                  Aguardando a conclusão dos primeiros registros — {formatInteger(currentBatch.processingCount)} em processamento
+                  Aguardando a conclusão dos primeiros registros — <AnimatedNumber value={currentBatch.processingCount} /> em processamento
                 </p>
               ) : null}
               {actionMessage ? (
@@ -721,9 +672,9 @@ export function GeneralSyncButton({
                           <p className="truncate text-sm font-medium text-slate-900 dark:text-slate-50">{batch.position}. {batch.name}</p>
                           <p className="truncate text-xs text-slate-500">{batch.campaignName ?? "Campanha"} · {BATCH_STATUS_LABELS[batch.status] ?? batch.status}</p>
                         </div>
-                        <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">{batch.recordCount ? `${batchPercent.toLocaleString("pt-BR", { maximumFractionDigits: 0 })}%` : "—"}</span>
+                        <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">{batch.recordCount ? <AnimatedNumber value={`${Math.round(batchPercent)}%`} /> : "—"}</span>
                       </div>
-                      {batch.reusedCount > 0 ? <p className="mt-1 text-xs text-sky-700 dark:text-sky-300">{formatInteger(batch.reusedCount)} resultado(s) reaproveitado(s)</p> : null}
+                      {batch.reusedCount > 0 ? <p className="mt-1 text-xs text-sky-700 dark:text-sky-300"><AnimatedNumber value={batch.reusedCount} /> resultado(s) reaproveitado(s)</p> : null}
                       {batch.status === "running" || batch.processedCount + batch.reusedCount > 0 ? <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800"><div className="h-full rounded-full bg-sky-500 transition-[width] duration-700" style={{ width: `${batchPercent}%` }} /></div> : null}
                     </div>
                   );
@@ -782,15 +733,15 @@ export function GeneralSyncButton({
                     </article>
                     <article className="rounded-xl bg-white p-3">
                       <p className="text-xs uppercase tracking-wide text-slate-500">Campanhas</p>
-                      <p className="mt-1 text-sm font-semibold text-slate-900">{formatInteger(preview.campaignCount)}</p>
+                      <p className="mt-1 text-sm font-semibold text-slate-900"><AnimatedNumber value={preview.campaignCount} /></p>
                     </article>
                     <article className="rounded-xl bg-white p-3">
                       <p className="text-xs uppercase tracking-wide text-slate-500">Lotes</p>
-                      <p className="mt-1 text-sm font-semibold text-slate-900">{formatInteger(preview.batchCount)}</p>
+                      <p className="mt-1 text-sm font-semibold text-slate-900"><AnimatedNumber value={preview.batchCount} /></p>
                     </article>
                     <article className="rounded-xl bg-white p-3">
                       <p className="text-xs uppercase tracking-wide text-slate-500">Registros</p>
-                      <p className="mt-1 text-sm font-semibold text-slate-900">{formatInteger(preview.recordCount)}</p>
+                      <p className="mt-1 text-sm font-semibold text-slate-900"><AnimatedNumber value={preview.recordCount} /></p>
                     </article>
                   </div>
                 </div>
@@ -801,7 +752,7 @@ export function GeneralSyncButton({
                     <p className="mt-2 text-sm text-amber-700">{preview.emptyReason}</p>
                   ) : null}
                   <p className="mt-2 text-sm text-slate-600">
-                    Lotes ativos no escopo no momento da previa: <strong>{formatInteger(preview.activeProcessingCount)}</strong>
+                    Lotes ativos no escopo no momento da previa: <strong><AnimatedNumber value={preview.activeProcessingCount} /></strong>
                   </p>
                   <p className="mt-2 text-sm text-slate-600">
                     Erros que surgirem durante a onda podem ser reinseridos nela pelo card Erros sem criar um job concorrente.
@@ -827,13 +778,13 @@ export function GeneralSyncButton({
                     <article className="rounded-xl bg-white p-3">
                       <p className="text-xs uppercase tracking-wide text-slate-500">Lotes concluidos</p>
                       <p className="mt-1 text-sm font-semibold text-slate-900">
-                        {formatInteger(run.completedBatchCount)}/{formatInteger(run.batchCount)}
+                        <AnimatedNumber value={run.completedBatchCount} />/<AnimatedNumber value={run.batchCount} />
                       </p>
                     </article>
                     <article className="rounded-xl bg-white p-3">
                       <p className="text-xs uppercase tracking-wide text-slate-500">Registros</p>
                       <p className="mt-1 text-sm font-semibold text-slate-900">
-                        {currentUniqueUnpaid ? `${formatInteger(currentUniqueUnpaid.processed)}/${formatInteger(currentUniqueUnpaid.total)}` : "—"}
+                        {currentUniqueUnpaid ? <><AnimatedNumber value={currentUniqueUnpaid.processed} />/<AnimatedNumber value={currentUniqueUnpaid.total} /></> : "—"}
                       </p>
                     </article>
                     <article className="rounded-xl bg-white p-3">
@@ -850,14 +801,14 @@ export function GeneralSyncButton({
                     <div className="mb-2 flex items-center justify-between gap-3 text-xs text-slate-500">
                       <span className="uppercase tracking-wide">Progresso total da base</span>
                       <span>
-                        {formatInteger(run.completedBatchCount)}/{formatInteger(run.batchCount)} lotes
+                        <AnimatedNumber value={run.completedBatchCount} />/<AnimatedNumber value={run.batchCount} /> lotes
                       </span>
                     </div>
                     <div className="h-2 overflow-hidden rounded-full bg-slate-100">
                       <div className="h-full rounded-full bg-emerald-600 transition-[width]" style={{ width: `${baseProgress}%` }} />
                     </div>
                     <p className="mt-2 text-right text-xs text-slate-500">
-                      {baseProgress.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}% dos lotes concluidos
+                      <AnimatedNumber value={formatPercent(baseProgress)} /> dos lotes concluidos
                     </p>
                   </div>
 
@@ -866,15 +817,15 @@ export function GeneralSyncButton({
                       <div className="mb-2 flex items-center justify-between gap-3 text-xs text-slate-500">
                         <span className="uppercase tracking-wide">Progresso do lote atual</span>
                         <span>
-                          {formatInteger(currentBatchCounters?.processedItems ?? 0)}/
-                          {formatInteger(currentBatchCounters?.totalItems ?? 0)}
+                          <AnimatedNumber value={currentBatchCounters?.processedItems ?? 0} />/
+                          <AnimatedNumber value={currentBatchCounters?.totalItems ?? 0} />
                         </span>
                       </div>
                       <div className="h-2 overflow-hidden rounded-full bg-slate-100">
                         <div className="h-full rounded-full bg-sky-500 transition-[width]" style={{ width: `${currentBatchProgress}%` }} />
                       </div>
                       <p className="mt-2 text-right text-xs text-slate-500">
-                        {currentBatchProgress.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}% do lote atual
+                        <AnimatedNumber value={formatPercent(currentBatchProgress)} /> do lote atual
                       </p>
                     </div>
                   ) : null}
@@ -883,14 +834,14 @@ export function GeneralSyncButton({
                     <div className="mb-2 flex items-center justify-between gap-3 text-xs text-slate-500">
                       <span className="uppercase tracking-wide">Progresso fino</span>
                       <span>
-                        {currentUniqueUnpaid ? `${formatInteger(currentUniqueUnpaid.processed)}/${formatInteger(currentUniqueUnpaid.total)}` : "—"}
+                        {currentUniqueUnpaid ? <><AnimatedNumber value={currentUniqueUnpaid.processed} />/<AnimatedNumber value={currentUniqueUnpaid.total} /></> : "—"}
                       </span>
                     </div>
                     <div className="h-2 overflow-hidden rounded-full bg-slate-100">
                       <div className="h-full rounded-full bg-amber-500 transition-[width]" style={{ width: `${runProgress}%` }} />
                     </div>
                     <p className="mt-2 text-right text-xs text-slate-500">
-                      {runProgress.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}% das faturas processadas
+                      <AnimatedNumber value={formatPercent(runProgress)} /> das faturas processadas
                     </p>
                   </div>
                 </div>
@@ -898,7 +849,7 @@ export function GeneralSyncButton({
                 <div className="mt-4 grid gap-3 md:grid-cols-3">
                   <article className="rounded-xl bg-slate-50 p-3">
                     <p className="text-xs uppercase tracking-wide text-slate-500">Sucessos</p>
-                    <p className="mt-1 text-xl font-semibold text-slate-900">{formatInteger(run.successCount)}</p>
+                    <p className="mt-1 text-xl font-semibold text-slate-900"><AnimatedNumber value={run.successCount} /></p>
                   </article>
                   <button
                     type="button"
@@ -911,7 +862,7 @@ export function GeneralSyncButton({
                     className="rounded-xl bg-slate-50 p-3 text-left transition hover:bg-red-50 disabled:opacity-60"
                   >
                     <p className="text-xs uppercase tracking-wide text-slate-500">Erros · clique para reprocessar na onda</p>
-                    <p className="mt-1 text-xl font-semibold text-slate-900">{formatInteger(run.errorCount)}</p>
+                    <p className="mt-1 text-xl font-semibold text-slate-900"><AnimatedNumber value={run.errorCount} /></p>
                   </button>
                   <article className="rounded-xl bg-slate-50 p-3">
                     <p className="text-xs uppercase tracking-wide text-slate-500">Inicio</p>

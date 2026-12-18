@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { AnimatedNumber } from "@/components/animated-number";
 import {
   observeDashboardErrorReplay,
   observeProcessingActive,
@@ -128,7 +129,7 @@ export function GlobalProcessingIndicator({ canViewReplay }: { canViewReplay: bo
         className="global-processing-orb fixed right-5 top-5 z-[60] h-12 w-12 rounded-full border border-[#00E5C3]/80 bg-[#00a98f] shadow-[0_0_18px_rgba(0,229,195,0.7)]"
       >
         <span className="absolute inset-2 rounded-full bg-[#73FFE8] opacity-80 blur-[5px]" />
-        <span className="relative text-xs font-bold text-[#05211e]">{percentageLabel}</span>
+        <span className="relative text-xs font-bold text-[#05211e]"><AnimatedNumber value={percentageLabel} /></span>
       </button>
 
       {open ? (
@@ -182,7 +183,7 @@ export function GlobalProcessingIndicator({ canViewReplay }: { canViewReplay: bo
                 {deferredCount > 0 ? (
                   <div className="mt-2 flex items-center justify-between gap-3">
                     <span className="text-[#5d7184] dark:text-[#9bb2c7]">Aguardando a onda</span>
-                    <strong>{integer(deferredCount)} job(s)</strong>
+                    <strong><AnimatedNumber value={deferredCount} /> job(s)</strong>
                   </div>
                 ) : null}
               </div>
@@ -211,7 +212,7 @@ export function GlobalProcessingIndicator({ canViewReplay }: { canViewReplay: bo
             <div className="mt-5">
               <div className="flex justify-between text-sm">
                 <span>Progresso geral</span>
-                <strong>{isGeneralSync && !financial ? "—" : `${percentage.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%`}</strong>
+                <strong><AnimatedNumber value={isGeneralSync && !financial ? "—" : `${percentage.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%`} /></strong>
               </div>
               <div className="mt-2 h-2 overflow-hidden rounded-full bg-[#dce8ef] dark:bg-[#182433]">
                 <div
@@ -285,7 +286,7 @@ function Metric({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-xl border border-[#d6e3ef] bg-[#f5f8fc] p-3 dark:border-[#284665] dark:bg-[#0b2133]">
       <p className="text-xs text-[#5d7184] dark:text-[#9bb2c7]">{label}</p>
-      <p className="mt-1 font-semibold">{value}</p>
+      <p className="mt-1 font-semibold"><AnimatedNumber value={value} /></p>
     </div>
   );
 }

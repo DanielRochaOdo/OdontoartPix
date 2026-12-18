@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { AnimatedNumber } from "@/components/animated-number";
 import { DestructiveDeleteDialog } from "@/components/destructive-delete-dialog";
 import { ProcessResourceButton } from "@/components/process-resource-button";
 import { RenameBatchForm } from "@/components/rename-batch-form";
@@ -191,6 +192,8 @@ function BatchPanel({
   }
 
   const processed = Math.min(metrics.completed + metrics.errored, metrics.total);
+  const progressLabel = `${metrics.progressPercentage.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}%`;
+  const pendingAmountLabel = formatCurrencyBR(metrics.totalPendingAmountCents);
   const blockSize = Math.max(metrics.processingBlockSize || 1, 1);
   const lastBlockIndex = Math.max(Math.ceil(metrics.total / blockSize) - 1, 0);
   const currentBlockIndex = processed >= metrics.total ? lastBlockIndex : Math.floor(processed / blockSize);
@@ -254,7 +257,7 @@ function BatchPanel({
                   <circle cx="10" cy="7" r="3" />
                 </svg>
               </MetricIcon>
-              <p className="text-sm font-semibold text-slate-900 dark:text-slate-50">{metrics.total}</p>
+              <p className="text-sm font-semibold text-slate-900 dark:text-slate-50"><AnimatedNumber value={metrics.total} /></p>
             </div>
           </div>
           <div className="xl:border-r xl:border-slate-700 xl:px-6">
@@ -266,10 +269,7 @@ function BatchPanel({
                 </svg>
               </MetricIcon>
               <p className="text-sm font-semibold text-slate-900 dark:text-slate-50">
-                {metrics.progressPercentage.toLocaleString("pt-BR", {
-                  maximumFractionDigits: 2
-                })}
-                %
+                <AnimatedNumber value={progressLabel} />
               </p>
             </div>
           </div>
@@ -282,7 +282,7 @@ function BatchPanel({
                   <path d="M14 5v5h5" />
                 </svg>
               </MetricIcon>
-              <p className="text-sm font-semibold text-slate-900 dark:text-slate-50">{metrics.paid}</p>
+              <p className="text-sm font-semibold text-slate-900 dark:text-slate-50"><AnimatedNumber value={metrics.paid} /></p>
             </div>
           </div>
           <div className="xl:border-r xl:border-slate-700 xl:px-6">
@@ -294,7 +294,7 @@ function BatchPanel({
                   <path d="m9 9 6 6M15 9l-6 6" />
                 </svg>
               </MetricIcon>
-              <p className="text-sm font-semibold text-slate-900 dark:text-slate-50">{metrics.unpaid}</p>
+              <p className="text-sm font-semibold text-slate-900 dark:text-slate-50"><AnimatedNumber value={metrics.unpaid} /></p>
             </div>
           </div>
           <div className="xl:px-6">
@@ -308,7 +308,7 @@ function BatchPanel({
                 </svg>
               </MetricIcon>
               <p className="text-sm font-semibold text-slate-900 dark:text-slate-50">
-                {formatCurrencyBR(metrics.totalPendingAmountCents)}
+                <AnimatedNumber value={pendingAmountLabel} />
               </p>
             </div>
           </div>
@@ -378,14 +378,11 @@ function BatchPanel({
                 <div className="text-right">
                   <p className="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Progresso</p>
                   <strong className="mt-1 block text-2xl font-semibold text-slate-900 dark:text-slate-50">
-                    {metrics.progressPercentage.toLocaleString("pt-BR", {
-                      maximumFractionDigits: 2
-                    })}
-                    %
+                    <AnimatedNumber value={progressLabel} />
                   </strong>
                 </div>
                 <span className="text-xl text-slate-500 dark:text-slate-300">
-                  {metrics.completed + metrics.errored}/{metrics.total}
+                  <AnimatedNumber value={metrics.completed + metrics.errored} />/<AnimatedNumber value={metrics.total} />
                 </span>
               </div>
             </div>
@@ -412,7 +409,7 @@ function BatchPanel({
                 </p>
               </div>
               <span className="shrink-0 font-semibold text-slate-700 dark:text-slate-200">
-                {currentBlockDisplayCount}/{currentBlockTotal}
+                <AnimatedNumber value={currentBlockDisplayCount} />/<AnimatedNumber value={currentBlockTotal} />
               </span>
             </div>
             <div
@@ -429,34 +426,34 @@ function BatchPanel({
               />
             </div>
             <p className="mt-1 text-right text-xs text-slate-500 dark:text-slate-400">
-              {currentBlockPercentage.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}% do bloco atual
+              <AnimatedNumber value={`${currentBlockPercentage.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%`} /> do bloco atual
             </p>
           </div>
 
           <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <article className="rounded-xl bg-slate-50 p-3 dark:bg-slate-900/60">
               <p className="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Total</p>
-              <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-50">{metrics.total}</p>
+              <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-50"><AnimatedNumber value={metrics.total} /></p>
             </article>
             <article className="rounded-xl bg-slate-50 p-3 dark:bg-slate-900/60">
               <p className="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Pendentes</p>
-              <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-50">{metrics.pending}</p>
+              <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-50"><AnimatedNumber value={metrics.pending} /></p>
             </article>
             <article className="rounded-xl bg-slate-50 p-3 dark:bg-slate-900/60">
               <p className="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Processando</p>
-              <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-50">{metrics.processing}</p>
+              <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-50"><AnimatedNumber value={metrics.processing} /></p>
             </article>
             <article className="rounded-xl bg-slate-50 p-3 dark:bg-slate-900/60">
               <p className="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Processados</p>
-              <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-50">{metrics.completed}</p>
+              <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-50"><AnimatedNumber value={metrics.completed} /></p>
             </article>
             <article className="rounded-xl bg-slate-50 p-3 dark:bg-slate-900/60">
               <p className="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Pagos</p>
-              <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-50">{metrics.paid}</p>
+              <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-50"><AnimatedNumber value={metrics.paid} /></p>
             </article>
             <article className="rounded-xl bg-slate-50 p-3 dark:bg-slate-900/60">
               <p className="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Nao pagos</p>
-              <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-50">{metrics.unpaid}</p>
+              <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-50"><AnimatedNumber value={metrics.unpaid} /></p>
             </article>
             {metrics.errored > 0 ? (
               <Link
@@ -464,29 +461,29 @@ function BatchPanel({
                 className="rounded-xl bg-slate-50 p-3 text-slate-900 transition hover:bg-red-50 dark:bg-slate-900/60 dark:text-slate-100 dark:hover:bg-red-950/50"
               >
                 <p className="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Erros</p>
-                <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-50">{metrics.errored}</p>
+                <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-50"><AnimatedNumber value={metrics.errored} /></p>
               </Link>
             ) : (
               <article className="rounded-xl bg-slate-50 p-3 dark:bg-slate-900/60">
                 <p className="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Erros</p>
-                <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-50">{metrics.errored}</p>
+                <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-50"><AnimatedNumber value={metrics.errored} /></p>
               </article>
             )}
             <article className="rounded-xl bg-slate-50 p-3 dark:bg-slate-900/60">
               <p className="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Faltam</p>
-              <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-50">{metrics.remaining}</p>
+              <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-50"><AnimatedNumber value={metrics.remaining} /></p>
             </article>
           </div>
 
           <div className="mt-4 grid gap-3 sm:grid-cols-3">
             <div className="rounded-xl border border-slate-200 p-3 text-sm dark:border-slate-700 dark:text-slate-200">
-              Jobs em fila: <strong>{metrics.queuedJobs}</strong>
+              Jobs em fila: <strong><AnimatedNumber value={metrics.queuedJobs} /></strong>
             </div>
             <div className="rounded-xl border border-slate-200 p-3 text-sm dark:border-slate-700 dark:text-slate-200">
-              Jobs executando: <strong>{metrics.runningJobs}</strong>
+              Jobs executando: <strong><AnimatedNumber value={metrics.runningJobs} /></strong>
             </div>
             <div className="rounded-xl border border-slate-200 p-3 text-sm dark:border-slate-700 dark:text-slate-200">
-              Valor pendente: <strong>{formatCurrencyBR(metrics.totalPendingAmountCents)}</strong>
+              Valor pendente: <strong><AnimatedNumber value={pendingAmountLabel} /></strong>
             </div>
           </div>
 

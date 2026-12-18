@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { AnimatedNumber } from "@/components/animated-number";
 import { formatCurrencyBR } from "@/lib/money";
 import { formatDateTime } from "@/lib/date-time";
 
@@ -208,13 +209,10 @@ export function ProcessingProgressPanel({
           <div className="rounded-xl bg-slate-50 px-4 py-3 text-right">
             <p className="text-xs uppercase tracking-wide text-slate-500">Progresso</p>
             <p className="text-2xl font-semibold">
-              {metrics.progressPercentage.toLocaleString("pt-BR", {
-                maximumFractionDigits: 2
-              })}
-              %
+              <AnimatedNumber value={`${metrics.progressPercentage.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}%`} />
             </p>
             <p className="text-xs text-slate-500">
-              {metrics.completed + metrics.errored}/{metrics.total}
+              <AnimatedNumber value={metrics.completed + metrics.errored} />/<AnimatedNumber value={metrics.total} />
             </p>
           </div>
           {collapsible ? (
@@ -263,7 +261,7 @@ export function ProcessingProgressPanel({
                 </p>
               </div>
               <span className="shrink-0 font-semibold text-slate-700 dark:text-slate-200">
-                {currentBlockProcessed}/{currentBlockTotal}
+                <AnimatedNumber value={currentBlockProcessed} />/<AnimatedNumber value={currentBlockTotal} />
               </span>
             </div>
             <div
@@ -280,7 +278,7 @@ export function ProcessingProgressPanel({
               />
             </div>
             <p className="mt-1 text-right text-xs text-slate-500 dark:text-slate-400">
-              {currentBlockPercentage.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}% do bloco atual
+              <AnimatedNumber value={`${currentBlockPercentage.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%`} /> do bloco atual
             </p>
           </div>
 
@@ -296,13 +294,13 @@ export function ProcessingProgressPanel({
                     {card.label}
                   </p>
                   <p className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-50">
-                    {card.value}
+                    <AnimatedNumber value={card.value} />
                   </p>
                 </Link>
               ) : (
                 <article key={card.label} className="rounded-xl bg-slate-50 p-3">
                   <p className="text-xs uppercase tracking-wide text-slate-500">{card.label}</p>
-                  <p className="mt-1 text-xl font-semibold">{card.value}</p>
+                  <p className="mt-1 text-xl font-semibold"><AnimatedNumber value={card.value} /></p>
                 </article>
               )
             )}
@@ -310,7 +308,7 @@ export function ProcessingProgressPanel({
 
       <div className="mt-4 grid gap-3 sm:grid-cols-3">
             <div className="rounded-xl border border-slate-200 p-3 text-sm">
-              Jobs em fila: <strong>{metrics.queuedJobs}</strong>
+              Jobs em fila: <strong><AnimatedNumber value={metrics.queuedJobs} /></strong>
       </div>
 
       {metrics.latestJob ? (
@@ -320,10 +318,10 @@ export function ProcessingProgressPanel({
             <span>{JOB_STATUS_LABELS[metrics.latestJob.status] ?? metrics.latestJob.status}</span>
           </div>
           <div className="mt-2 grid gap-2 sm:grid-cols-4">
-            <span>Total: <strong>{metrics.latestJob.totalItems}</strong></span>
-            <span>Sucesso: <strong>{metrics.latestJob.successItems}</strong></span>
-            <span>Erro: <strong>{metrics.latestJob.errorItems}</strong></span>
-            <span>Restante: <strong>{metrics.latestJob.remainingItems}</strong></span>
+            <span>Total: <strong><AnimatedNumber value={metrics.latestJob.totalItems} /></strong></span>
+            <span>Sucesso: <strong><AnimatedNumber value={metrics.latestJob.successItems} /></strong></span>
+            <span>Erro: <strong><AnimatedNumber value={metrics.latestJob.errorItems} /></strong></span>
+            <span>Restante: <strong><AnimatedNumber value={metrics.latestJob.remainingItems} /></strong></span>
           </div>
           {metrics.latestJob.finishedAt ? (
               <p className="mt-2 text-xs text-slate-500">Finalizado em {formatDateTime(metrics.latestJob.finishedAt)}</p>
@@ -331,10 +329,10 @@ export function ProcessingProgressPanel({
         </div>
       ) : null}
             <div className="rounded-xl border border-slate-200 p-3 text-sm">
-              Jobs executando: <strong>{metrics.runningJobs}</strong>
+              Jobs executando: <strong><AnimatedNumber value={metrics.runningJobs} /></strong>
             </div>
             <div className="rounded-xl border border-slate-200 p-3 text-sm">
-              Valor pendente: <strong>{formatCurrencyBR(metrics.totalPendingAmountCents)}</strong>
+              Valor pendente: <strong><AnimatedNumber value={formatCurrencyBR(metrics.totalPendingAmountCents)} /></strong>
             </div>
           </div>
 

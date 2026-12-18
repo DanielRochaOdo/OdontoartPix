@@ -1,5 +1,6 @@
 "use client";
 
+import { AnimatedNumber } from "@/components/animated-number";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
@@ -643,25 +644,25 @@ export function MembersTable({
               <p className="text-sm font-medium text-amber-900 dark:text-amber-100">Reprocessamento do snapshot de erros</p>
               <p className="text-xs text-amber-800 dark:text-amber-200/80">
                 {bulkProgress.active
-                  ? `${bulkProgress.completedCount} de ${bulkProgress.requestedCount} concluídos · ${bulkProgress.attemptedCount} já receberam tentativa.`
-                  : `Concluído: ${bulkProgress.requestedCount} de ${bulkProgress.requestedCount} receberam nova tentativa.`}
+                  ? <><AnimatedNumber value={bulkProgress.completedCount} /> de <AnimatedNumber value={bulkProgress.requestedCount} /> concluídos · <AnimatedNumber value={bulkProgress.attemptedCount} /> já receberam tentativa.</>
+                  : <>Concluído: <AnimatedNumber value={bulkProgress.requestedCount} /> de <AnimatedNumber value={bulkProgress.requestedCount} /> receberam nova tentativa.</>}
               </p>
             </div>
             <div className="text-right text-xs text-amber-800 dark:text-amber-200/80">
-              <div>Aguardando: {bulkProgress.queuedCount}</div>
-              <div>Reprocessando: {bulkProgress.processingCount}</div>
+              <div>Aguardando: <AnimatedNumber value={bulkProgress.queuedCount} /></div>
+              <div>Reprocessando: <AnimatedNumber value={bulkProgress.processingCount} /></div>
             </div>
           </div>
 
           <div className="mt-3 grid gap-2 sm:grid-cols-4">
-            <div className="rounded-lg border border-amber-200/80 bg-white/70 px-3 py-2 dark:border-amber-900/60 dark:bg-amber-950/20"><p className="text-[11px] uppercase tracking-wide text-amber-700 dark:text-amber-300">Snapshot</p><p className="mt-1 text-sm font-semibold text-amber-950 dark:text-amber-100">{bulkProgress.requestedCount}</p></div>
-            <div className="rounded-lg border border-amber-200/80 bg-white/70 px-3 py-2 dark:border-amber-900/60 dark:bg-amber-950/20"><p className="text-[11px] uppercase tracking-wide text-amber-700 dark:text-amber-300">Tentados</p><p className="mt-1 text-sm font-semibold text-amber-950 dark:text-amber-100">{bulkProgress.attemptedCount}</p></div>
-            <div className="rounded-lg border border-emerald-200 bg-emerald-50/80 px-3 py-2 dark:border-emerald-900/60 dark:bg-emerald-950/20"><p className="text-[11px] uppercase tracking-wide text-emerald-700 dark:text-emerald-300">Resolvidos</p><p className="mt-1 text-sm font-semibold text-emerald-900 dark:text-emerald-100">{bulkProgress.resolvedCount}</p></div>
-            <div className="rounded-lg border border-rose-200 bg-rose-50/80 px-3 py-2 dark:border-rose-900/60 dark:bg-rose-950/20"><p className="text-[11px] uppercase tracking-wide text-rose-700 dark:text-rose-300">Continuaram com erro</p><p className="mt-1 text-sm font-semibold text-rose-900 dark:text-rose-100">{bulkProgress.failedCount}</p></div>
+            <div className="rounded-lg border border-amber-200/80 bg-white/70 px-3 py-2 dark:border-amber-900/60 dark:bg-amber-950/20"><p className="text-[11px] uppercase tracking-wide text-amber-700 dark:text-amber-300">Snapshot</p><p className="mt-1 text-sm font-semibold text-amber-950 dark:text-amber-100"><AnimatedNumber value={bulkProgress.requestedCount} /></p></div>
+            <div className="rounded-lg border border-amber-200/80 bg-white/70 px-3 py-2 dark:border-amber-900/60 dark:bg-amber-950/20"><p className="text-[11px] uppercase tracking-wide text-amber-700 dark:text-amber-300">Tentados</p><p className="mt-1 text-sm font-semibold text-amber-950 dark:text-amber-100"><AnimatedNumber value={bulkProgress.attemptedCount} /></p></div>
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50/80 px-3 py-2 dark:border-emerald-900/60 dark:bg-emerald-950/20"><p className="text-[11px] uppercase tracking-wide text-emerald-700 dark:text-emerald-300">Resolvidos</p><p className="mt-1 text-sm font-semibold text-emerald-900 dark:text-emerald-100"><AnimatedNumber value={bulkProgress.resolvedCount} /></p></div>
+            <div className="rounded-lg border border-rose-200 bg-rose-50/80 px-3 py-2 dark:border-rose-900/60 dark:bg-rose-950/20"><p className="text-[11px] uppercase tracking-wide text-rose-700 dark:text-rose-300">Continuaram com erro</p><p className="mt-1 text-sm font-semibold text-rose-900 dark:text-rose-100"><AnimatedNumber value={bulkProgress.failedCount} /></p></div>
           </div>
 
           <div className="mt-3 h-2 overflow-hidden rounded-full bg-amber-200/70 dark:bg-amber-900/50"><div className="h-full rounded-full bg-amber-600 transition-[width] dark:bg-amber-400" style={{ width: `${completionPercentage}%` }} /></div>
-          <p className="mt-2 text-right text-xs text-amber-800 dark:text-amber-200/80">{completionPercentage.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}% concluído</p>
+          <p className="mt-2 text-right text-xs text-amber-800 dark:text-amber-200/80"><AnimatedNumber value={completionPercentage.toLocaleString("pt-BR", { maximumFractionDigits: 1 })} />% concluído</p>
         </div>
       ) : null}
 

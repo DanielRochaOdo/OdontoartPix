@@ -216,6 +216,17 @@ textarea {
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
+@keyframes counter-update {
+  from { opacity: 0.75; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .counter-value {
+    animation: counter-update 160ms ease-out;
+  }
+}
+
 .processing-active-card {
   animation: processing-active-glow 3.2s ease-in-out infinite;
 }

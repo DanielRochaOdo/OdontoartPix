@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { AnimatedNumber } from "@/components/animated-number";
 import { ManualDashboardIcon } from "@/components/manual-dashboard-icon";
 import { formatCurrencyBR } from "@/lib/money";
 
@@ -115,7 +116,7 @@ export function DashboardPixMetricCard({
         <span className="min-w-0">
           <span className="block text-[13px] leading-4 text-secondary ">{label}</span>
           <span className="mt-1 block text-2xl font-semibold leading-tight tracking-tight text-brand ">
-            {formatCurrencyBR(amountCents)}
+            <AnimatedNumber value={formatCurrencyBR(amountCents)} />
           </span>
           <span className="mt-1 block text-[10px] text-muted">Clique para ver parcelas e associados</span>
         </span>
@@ -151,18 +152,18 @@ export function DashboardPixMetricCard({
             <div className="mt-5 grid gap-3 sm:grid-cols-3">
               <div className="rounded-xl border border-subtle bg-surface-secondary p-4  ">
                 <p className="text-xs text-secondary ">Valor pago via Pix</p>
-                <p className="mt-1 text-2xl font-semibold text-brand ">{formatCurrencyBR(amountCents)}</p>
+                <p className="mt-1 text-2xl font-semibold text-brand "><AnimatedNumber value={formatCurrencyBR(amountCents)} /></p>
               </div>
               <div className="rounded-xl border border-subtle bg-surface-secondary p-4  ">
                 <p className="text-xs text-secondary ">Quantidade de parcelas</p>
                 <p className="mt-1 text-2xl font-semibold">
-                  {detailsLoading ? "..." : displayedInstallmentCount.toLocaleString("pt-BR")}
+                  {detailsLoading ? "..." : <AnimatedNumber value={displayedInstallmentCount} />}
                 </p>
               </div>
               <div className="rounded-xl border border-subtle bg-surface-secondary p-4  ">
                 <p className="text-xs text-secondary ">Associados únicos</p>
                 <p className="mt-1 text-2xl font-semibold">
-                  {detailsLoading ? "..." : pixDetails ? pixDetails.memberCount.toLocaleString("pt-BR") : "Não disponível"}
+                  {detailsLoading ? "..." : pixDetails ? <AnimatedNumber value={pixDetails.memberCount} /> : "Não disponível"}
                 </p>
                 <p className="mt-1 text-[10px] text-muted">Um associado é contado uma vez, mesmo com várias parcelas Pix.</p>
               </div>

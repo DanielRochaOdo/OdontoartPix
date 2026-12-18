@@ -1,5 +1,6 @@
 "use client";
 
+import { AnimatedNumber } from "@/components/animated-number";
 import Link from "next/link";
 import { PageHeader } from "@/components/page-header";
 import { AssociadosProcessingPanel } from "@/components/associados-processing-panel";
@@ -1089,12 +1090,12 @@ export function AssociadosCardList({
             <div>
               <p className="text-sm font-semibold text-primary">Reprocessamento do snapshot de erros</p>
               <p className="mt-1 text-xs text-secondary">
-                {bulkProgress.completedCount} de {bulkProgress.requestedCount} concluidos · {bulkProgress.attemptedCount} tentados.
+                <AnimatedNumber value={bulkProgress.completedCount} /> de <AnimatedNumber value={bulkProgress.requestedCount} /> concluidos · <AnimatedNumber value={bulkProgress.attemptedCount} /> tentados.
               </p>
             </div>
             <div className="text-right text-xs text-secondary">
-              <div>Aguardando: {bulkProgress.queuedCount}</div>
-              <div>Reprocessando: {bulkProgress.processingCount}</div>
+              <div>Aguardando: <AnimatedNumber value={bulkProgress.queuedCount} /></div>
+              <div>Reprocessando: <AnimatedNumber value={bulkProgress.processingCount} /></div>
             </div>
           </div>
           <div className="mt-3 h-2 overflow-hidden rounded-full bg-surface-tertiary">
